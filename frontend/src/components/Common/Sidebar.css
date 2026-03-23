@@ -1,0 +1,83 @@
+z/* Sidebar Styles */
+.sidebar {
+  @apply fixed md:relative top-0 left-0 z-50 h-full w-64 md:w-72 lg:w-80;
+  @apply bg-slate-900 md:bg-gradient-to-b md:from-slate-900 md:to-slate-800;
+  @apply shadow-lg border-r border-slate-700;
+  @apply transform transition-transform duration-300 ease-in-out;
+}
+
+.sidebar-closed {
+  @apply -translate-x-full md:translate-x-0;
+}
+
+.sidebar-open {
+  @apply translate-x-0;
+}
+
+/* Mobile overlay */
+.sidebar-overlay {
+  @apply fixed inset-0 bg-black bg-opacity-50 z-40 md:hidden;
+}
+
+/* Close button for mobile */
+.sidebar-close-btn {
+  @apply md:hidden flex justify-end p-4;
+}
+
+.sidebar-close-btn button {
+  @apply text-slate-100 hover:text-white p-2;
+}
+
+/* Navigation */
+.sidebar-nav {
+  @apply mt-4 md:mt-8 h-full;
+}
+
+.sidebar-nav-items {
+  @apply px-4 space-y-2 overflow-y-auto pb-4;
+  max-height: calc(100vh - 8rem); /* Adjust based on header/close button height */
+}
+
+/* Custom Scrollbar for Sidebar */
+.sidebar-nav-items::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sidebar-nav-items::-webkit-scrollbar-track {
+  background: #1e293b;
+}
+
+.sidebar-nav-items::-webkit-scrollbar-thumb {
+  background: #64748b;
+  border-radius: 3px;
+}
+
+.sidebar-nav-items::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+.sidebar-nav-items {
+  scrollbar-width: thin;
+  scrollbar-color: #64748b #1e293b;
+}
+
+/* Navigation links */
+.sidebar-nav-link {
+  @apply flex items-center px-4 py-3 text-sm font-medium rounded-lg transition-colors;
+}
+
+.sidebar-nav-link-active {
+  @apply bg-slate-700 md:bg-slate-600 text-white border-r-2 border-slate-400;
+}
+
+.sidebar-nav-link-inactive {
+  @apply text-slate-100 hover:bg-slate-800 md:hover:bg-slate-700 hover:text-white;
+}
+
+.sidebar-nav-link-icon {
+  @apply text-lg mr-3;
+}
+
+.sidebar-nav-link-text {
+  @apply block;
+}

@@ -8,11 +8,12 @@ node_modules/
 logs
 *.log
 
-# build
+# build  
 build/
 dist/
 
 # OS files
 .DS_Store
-package-lock.json
-package.json
+
+# Custom Ignores
+smart/src/

@@ -44,8 +44,53 @@ const AdminManagement = () => {
     setEditingAdmin(null);
   };
 
+  const validateAdminForm = () => {
+    // Check required fields
+    if (!formData.email?.trim() || !formData.firstName?.trim() || !formData.lastName?.trim()) {
+      toast.error('Email, First Name, and Last Name are required');
+      return false;
+    }
+
+    // Check password for new admins
+    if (!editingAdmin && !formData.password?.trim()) {
+      toast.error('Password is required for new admins');
+      return false;
+    }
+
+    // Password strength validation for new admins
+    if (!editingAdmin && formData.password?.trim()) {
+      if (formData.password.length < 6) {
+        toast.error('Password must be at least 6 characters long');
+        return false;
+      }
+    }
+
+    // Email format validation
+    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+    if (!emailRegex.test(formData.email.trim())) {
+      toast.error('Please enter a valid email address');
+      return false;
+    }
+
+    // Phone validation (optional but if provided, should be 10 digits)
+    if (formData.phone && formData.phone.trim()) {
+      const phoneRegex = /^[0-9]{10}$/;
+      if (!phoneRegex.test(formData.phone.replace(/[\s-]/g, ''))) {
+        toast.error('Phone number must be 10 digits');
+        return false;
+      }
+    }
+
+    return true;
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+
+    if (!validateAdminForm()) {
+      return;
+    }
+
     try {
       if (editingAdmin) {
         await api.put(`/admin/admins/${editingAdmin._id}`, formData);

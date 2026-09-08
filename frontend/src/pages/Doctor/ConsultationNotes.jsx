@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
@@ -12,9 +12,12 @@ const ConsultationNotes = () => {
   const [followUpInstructions, setFollowUpInstructions] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [autoSaveStatus, setAutoSaveStatus] = useState('');
 
-  const fetchAppointmentDetails = useCallback(async () => {
+  useEffect(() => {
+    fetchAppointmentDetails();
+  }, [appointmentId]);
+
+  const fetchAppointmentDetails = async () => {
     try {
       const response = await api.get(`/doctor/appointments/${appointmentId}`);
       setAppointment(response.data);
@@ -28,49 +31,11 @@ const ConsultationNotes = () => {
     } finally {
       setLoading(false);
     }
-  }, [appointmentId]);
-
-  useEffect(() => {
-    fetchAppointmentDetails();
-  }, [fetchAppointmentDetails]);
-
-  // Auto-save effect
-  useEffect(() => {
-    if (!diagnosis && !notes && !followUpInstructions) return;
-    if (loading || saving) return;
-
-    const autoSaveTimer = setTimeout(async () => {
-      setAutoSaveStatus('Saving draft...');
-      try {
-        await api.post(`/doctor/consultations/${appointmentId}`, {
-          notes,
-          diagnosis,
-          followUpInstructions
-        });
-        setAutoSaveStatus('Draft saved automatically ✓');
-        setTimeout(() => setAutoSaveStatus(''), 3000); // Clear after 3 seconds
-      } catch (error) {
-        setAutoSaveStatus('Failed to auto-save');
-      }
-    }, 5000); // Auto-save after 5 seconds of typing
-
-    return () => clearTimeout(autoSaveTimer);
-  }, [notes, diagnosis, followUpInstructions, appointmentId, loading, saving]);
-
-  const quickTemplates = {
-    'Viral Fever': 'Viral Fever; suggested rest and hydration.',
-    'Common Cold': 'Acute URI (Common Cold).',
-    'Routine Checkup': 'Routine Checkup; all vitals normal.',
-    'Hypertension': 'Hypertension; continue current medication.'
-  };
-
-  const handleApplyTemplate = (templateValue) => {
-    setDiagnosis(prev => prev ? `${prev}\n${templateValue}` : templateValue);
   };
 
   const handleSave = async (e) => {
     e.preventDefault();
-
+    
     if (!diagnosis.trim()) {
       toast.error('Diagnosis is required');
       return;
@@ -98,45 +63,24 @@ const ConsultationNotes = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center border-b pb-4">
-        <div>
-          <h1 className="text-3xl font-bold text-gray-900">Consultation Notes</h1>
-          <p className="text-gray-600 mt-1">
-            Patient: <span className="font-semibold text-gray-800">{appointment?.patientId?.userId?.firstName} {appointment?.patientId?.userId?.lastName}</span>
-          </p>
-        </div>
-        {autoSaveStatus && (
-          <span className={`text-sm px-3 py-1 rounded-full ${autoSaveStatus.includes('Failed') ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>
-            {autoSaveStatus}
-          </span>
-        )}
+      <div>
+        <h1 className="text-3xl font-bold text-gray-900">Consultation Notes</h1>
+        <p className="text-gray-600 mt-1">
+          {appointment?.patientId?.userId?.firstName} {appointment?.patientId?.userId?.lastName}
+        </p>
       </div>
 
       <form onSubmit={handleSave} className="bg-white shadow rounded-lg p-6 space-y-6">
-        {/* Diagnosis & Templates */}
+        {/* Diagnosis */}
         <div>
-          <div className="flex justify-between items-end mb-2">
-            <label className="block text-sm font-medium text-gray-700">
-              Diagnosis <span className="text-red-600">*</span>
-            </label>
-            <div className="flex gap-2">
-              {Object.keys(quickTemplates).map((templateKey) => (
-                <button
-                  key={templateKey}
-                  type="button"
-                  onClick={() => handleApplyTemplate(quickTemplates[templateKey])}
-                  className="text-xs bg-indigo-50 text-indigo-700 px-2 py-1 rounded hover:bg-indigo-100 font-medium transition"
-                >
-                  +{templateKey}
-                </button>
-              ))}
-            </div>
-          </div>
+          <label className="block text-sm font-medium text-gray-700 mb-2">
+            Diagnosis <span className="text-red-600">*</span>
+          </label>
           <textarea
             value={diagnosis}
             onChange={(e) => setDiagnosis(e.target.value)}
-            placeholder="Enter patient diagnosis or select a template above"
-            className="w-full px-3 py-2 border border-blue-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition"
+            placeholder="Enter patient diagnosis"
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
             rows="4"
             required
           />

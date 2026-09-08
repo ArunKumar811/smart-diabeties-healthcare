@@ -44,6 +44,14 @@ export const AuthProvider = ({ children }) => {
     return userData;
   };
 
+  const loginWithToken = async (token) => {
+    localStorage.setItem('token', token);
+    const response = await api.get('/auth/me');
+    localStorage.setItem('user', JSON.stringify(response.data));
+    setUser(response.data);
+    return response.data;
+  };
+
   const register = async (userData) => {
     const response = await api.post('/auth/register', userData);
     const { token, ...user } = response.data;
@@ -65,6 +73,7 @@ export const AuthProvider = ({ children }) => {
     user,
     loading,
     login,
+    loginWithToken,
     register,
     logout,
     checkAuth

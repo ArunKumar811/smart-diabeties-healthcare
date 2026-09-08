@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
+import { getGlucoseAlertLevel, isGlucoseRelatedTestName } from '../../utils/glucoseAlerts';
 
 const LabTestReview = () => {
   const { patientId } = useParams();
@@ -13,7 +14,11 @@ const LabTestReview = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  const fetchLabTests = useCallback(async () => {
+  useEffect(() => {
+    fetchLabTests();
+  }, [patientId]);
+
+  const fetchLabTests = async () => {
     try {
       const response = await api.get(`/doctor/lab-tests/${patientId}`);
       setPatient(response.data.patient);
@@ -26,11 +31,7 @@ const LabTestReview = () => {
     } finally {
       setLoading(false);
     }
-  }, [patientId]);
-
-  useEffect(() => {
-    fetchLabTests();
-  }, [fetchLabTests]);
+  };
 
   const handleSaveNotes = async () => {
     if (!selectedTest || !notes.trim()) {
@@ -53,15 +54,35 @@ const LabTestReview = () => {
     }
   };
 
-  const isCritical = (test) => {
-    return test.isCritical || (test.flagged && test.flagged.includes('critical'));
+  const getAlertLevel = (test) => {
+    if (!test) return 'normal';
+
+    if (isGlucoseRelatedTestName(test.testName)) {
+      const readingAge = test.age ?? test.patientAge ?? patient?.age;
+      const level = getGlucoseAlertLevel(test.result, readingAge);
+      if (level !== 'unknown') return level;
+    }
+
+    if (test.isCritical) return 'critical';
+    if (Array.isArray(test.flagged) && test.flagged.some((f) => String(f).toLowerCase().includes('critical'))) return 'critical';
+    if (typeof test.flagged === 'string' && test.flagged.toLowerCase().includes('critical')) return 'critical';
+
+    if (test.isMedium) return 'medium';
+
+    return 'normal';
   };
+
+  const isCritical = (test) => getAlertLevel(test) === 'critical';
+  const isWarning = (test) => getAlertLevel(test) === 'warning';
+  const isMedium = (test) => getAlertLevel(test) === 'medium';
+
+  const criticalTests = labTests.filter(isCritical);
+  const warningTests = labTests.filter(isWarning);
+  const mediumTests = labTests.filter(isMedium);
 
   if (loading) {
     return <div className="flex items-center justify-center min-h-screen">Loading lab tests...</div>;
   }
-
-  const criticalTests = labTests.filter(isCritical);
 
   return (
     <div className="space-y-6">
@@ -100,6 +121,45 @@ const LabTestReview = () => {
         </div>
       )}
 
+      {/* Medium Alerts */}
+      {mediumTests.length > 0 && criticalTests.length === 0 && (
+        <div className="bg-blue-50 border-l-4 border-blue-600 rounded-lg p-4">
+          <div className="flex items-start">
+            <span className="text-2xl mr-3">⚠️</span>
+            <div>
+              <h3 className="font-semibold text-blue-900 mb-2">Medium Lab Results</h3>
+              <div className="space-y-2">
+                {mediumTests.map((test) => (
+                  <div key={test._id} className="text-sm text-blue-800">
+                    <span className="font-medium">{test.testName}:</span> {test.result}
+                    {test.normalRange && <span className="text-blue-700"> (Normal: {test.normalRange})</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {warningTests.length > 0 && criticalTests.length === 0 && mediumTests.length === 0 && (
+        <div className="bg-yellow-50 border-l-4 border-yellow-600 rounded-lg p-4">
+          <div className="flex items-start">
+            <span className="text-2xl mr-3">⚠️</span>
+            <div>
+              <h3 className="font-semibold text-yellow-900 mb-2">Abnormal Lab Results</h3>
+              <div className="space-y-2">
+                {warningTests.map((test) => (
+                  <div key={test._id} className="text-sm text-yellow-800">
+                    <span className="font-medium">{test.testName}:</span> {test.result}
+                    {test.normalRange && <span className="text-yellow-700"> (Normal: {test.normalRange})</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Lab Tests List */}
         <div className="bg-white shadow rounded-lg p-4">
@@ -116,10 +176,11 @@ const LabTestReview = () => {
                   selectedTest?._id === test._id
                     ? 'border-indigo-600 bg-indigo-50'
                     : 'border-gray-200 hover:border-gray-300'
-                } ${isCritical(test) ? 'bg-red-50' : ''}`}
+                } ${isCritical(test) ? 'bg-red-50' : isWarning(test) ? 'bg-yellow-50' : ''}`}
               >
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-gray-900">{test.testName}</span>
+                  {!isCritical(test) && isWarning(test) && <span className="text-yellow-700 text-lg">⚠️</span>}
                   {isCritical(test) && <span className="text-red-600 text-lg">⚠️</span>}
                 </div>
                 <p className="text-xs text-gray-500 mt-1">
@@ -143,7 +204,13 @@ const LabTestReview = () => {
                 </div>
                 <div>
                   <p className="text-gray-600">Result</p>
-                  <p className={`font-medium ${isCritical(selectedTest) ? 'text-red-600' : 'text-gray-900'}`}>
+                  <p className={`font-medium ${
+                    isCritical(selectedTest)
+                      ? 'text-red-600'
+                      : isWarning(selectedTest)
+                        ? 'text-yellow-700'
+                        : 'text-gray-900'
+                  }`}>
                     {selectedTest.result}
                   </p>
                 </div>

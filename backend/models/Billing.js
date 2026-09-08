@@ -72,11 +72,29 @@ const billingSchema = new mongoose.Schema({
   paymentDate: {
     type: Date
   },
+  razorpayOrderId: {
+    type: String
+  },
+  razorpayOrderAmount: {
+    type: Number
+  },
+  razorpayPaymentId: {
+    type: String
+  },
+  razorpaySignature: {
+    type: String
+  },
+  razorpayVerifiedAt: {
+    type: Date
+  },
   dueDate: {
     type: Date
   },
   notes: {
     type: String
+  },
+  lastNotificationSentAt: {
+    type: Date
   }
 }, {
   timestamps: true

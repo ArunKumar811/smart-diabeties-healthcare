@@ -2,7 +2,6 @@ import React, { useState, useEffect, useContext } from 'react';
 import { AuthContext } from '../../context/AuthContext';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 
 const PatientDashboard = () => {
   const [stats, setStats] = useState({
@@ -14,16 +13,6 @@ const PatientDashboard = () => {
   const [recentPrescriptions, setRecentPrescriptions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-
-  const mockGlucoseData = [
-    { date: 'Mon', fasting: 110, postprandial: 140 },
-    { date: 'Tue', fasting: 105, postprandial: 135 },
-    { date: 'Wed', fasting: 108, postprandial: 142 },
-    { date: 'Thu', fasting: 115, postprandial: 150 },
-    { date: 'Fri', fasting: 112, postprandial: 148 },
-    { date: 'Sat', fasting: 109, postprandial: 138 },
-    { date: 'Sun', fasting: 104, postprandial: 130 }
-  ];
 
   const { user } = useContext(AuthContext);
 
@@ -223,11 +212,11 @@ const PatientDashboard = () => {
                       {appointment.doctorId?.specialization}
                     </p>
                     <p className="text-sm text-gray-500">
-                      {new Date(appointment.appointmentDate).toLocaleDateString()} at{' '}
-                      {new Date(appointment.appointmentDate).toLocaleTimeString()}
+                      {new Date(appointment.appointmentDate).toLocaleDateString()}
                     </p>
                   </div>
-                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${appointment.status === 'pending' ? 'bg-yellow-100 text-yellow-800' :
+                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${appointment.status === 'confirmed' ? 'bg-green-100 text-green-800' :
+                      appointment.status === 'scheduled' ? 'bg-blue-100 text-blue-800' :
                         'bg-gray-100 text-gray-800'
                     }`}>
                     {appointment.status}
@@ -265,7 +254,7 @@ const PatientDashboard = () => {
                         🏥 Dr. {prescription.doctorId?.userId?.firstName} {prescription.doctorId?.userId?.lastName}
                       </h4>
                       <p className="text-xs text-gray-600 mt-1">
-                        📅 {new Date(prescription.createdAt).toLocaleDateString()} at {new Date(prescription.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        📅 {new Date(prescription.createdAt).toLocaleDateString()}
                       </p>
                     </div>
                     <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold ${prescription.downloaded
@@ -305,36 +294,6 @@ const PatientDashboard = () => {
               <p className="text-gray-400 text-sm">Your doctor's prescriptions will appear here after consultation</p>
             </div>
           )}
-        </div>
-      </div>
-
-      {/* Health Trends Analytics */}
-      <div className="bg-white shadow rounded-lg mb-8">
-        <div className="px-4 py-5 sm:p-6">
-          <div className="flex justify-between items-center mb-4 border-b pb-2">
-            <h3 className="text-lg leading-6 font-bold text-gray-900 flex items-center gap-2">
-              📈 Weekly Glucose Trends
-            </h3>
-            <a href="/patient/health-data" className="text-sm font-semibold text-indigo-600 hover:text-indigo-800">
-              Enter New Data →
-            </a>
-          </div>
-          <div className="h-72 w-full mt-4">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={mockGlucoseData} margin={{ top: 5, right: 30, left: 0, bottom: 5 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
-                <XAxis dataKey="date" axisLine={false} tickLine={false} tick={{ fill: '#6B7280', fontSize: 12 }} dy={10} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fill: '#6B7280', fontSize: 12 }} dx={-10} domain={['dataMin - 10', 'dataMax + 10']} />
-                <Tooltip
-                  contentStyle={{ backgroundColor: '#fff', borderRadius: '8px', border: 'none', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}
-                  itemStyle={{ fontWeight: 'bold' }}
-                />
-                <Legend verticalAlign="top" height={36} iconType="circle" />
-                <Line type="monotone" name="Fasting (mg/dL)" dataKey="fasting" stroke="#3B82F6" strokeWidth={3} dot={{ r: 4, strokeWidth: 2 }} activeDot={{ r: 6 }} />
-                <Line type="monotone" name="Postprandial (mg/dL)" dataKey="postprandial" stroke="#10B981" strokeWidth={3} dot={{ r: 4, strokeWidth: 2 }} activeDot={{ r: 6 }} />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
         </div>
       </div>
     </div>

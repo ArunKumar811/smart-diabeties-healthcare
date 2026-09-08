@@ -15,9 +15,8 @@ const Home = () => {
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-900 to-purple-900">
       {/* Navigation Header */}
-      <nav className={`fixed w-full top-0 z-50 transition-all duration-300 ${
-        scrolled ? 'bg-slate-900/95 backdrop-blur-sm shadow-lg' : 'bg-transparent'
-      }`}>
+      <nav className={`fixed w-full top-0 z-50 transition-all duration-300 ${scrolled ? 'bg-slate-900/95 backdrop-blur-sm shadow-lg' : 'bg-transparent'
+        }`}>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex justify-between items-center">
           <div className="flex items-center space-x-2">
             <span className="text-2xl">🏥</span>
@@ -69,10 +68,10 @@ const Home = () => {
                 Login Now
               </Link>
               <Link
-                to="/register"
-                className="inline-block bg-transparent border-2 border-blue-400 text-blue-400 px-6 sm:px-8 py-3 sm:py-4 rounded-lg font-semibold hover:bg-blue-400 hover:text-slate-900 transition duration-300 hover:shadow-lg transform hover:-translate-y-1 text-center"
+                to="/verify-prescription"
+                className="inline-block bg-white/10 border-2 border-slate-400 text-slate-200 px-6 sm:px-8 py-3 sm:py-4 rounded-lg font-semibold hover:bg-slate-700 hover:text-white transition duration-300 hover:shadow-lg transform hover:-translate-y-1 text-center"
               >
-                Get Started
+                Pharmacy Portal
               </Link>
             </div>
 
@@ -213,8 +212,8 @@ const Home = () => {
             <div>
               <h4 className="text-white font-semibold mb-4">Support</h4>
               <ul className="space-y-2 text-gray-400 text-sm">
-                <li><a href="#cta" className="hover:text-white transition">Help Center</a></li>
-                <li><a href="#cta" className="hover:text-white transition">Contact Us</a></li>
+                <li><a href="#" className="hover:text-white transition">Help Center</a></li>
+                <li><a href="#" className="hover:text-white transition">Contact Us</a></li>
               </ul>
             </div>
           </div>

@@ -79,7 +79,7 @@ const DoctorDashboard = () => {
             {criticalAlerts.map((alert, idx) => (
               <div key={idx} className="text-sm text-red-800 bg-white rounded p-2 flex justify-between items-center">
                 <span>{alert.patientName} - {alert.testName}: {alert.value}</span>
-                <a href={`/doctor/records/${alert.patientId}`} className="text-red-600 font-semibold hover:underline">View</a>
+                <a href={`/doctor/patients-medical-records/${alert.patientId}`} className="text-red-600 font-semibold hover:underline">View</a>
               </div>
             ))}
           </div>
@@ -99,14 +99,14 @@ const DoctorDashboard = () => {
                       {appointment.patientId?.userId?.firstName} {appointment.patientId?.userId?.lastName}
                     </p>
                     <p className="text-sm text-gray-500">
-                      {new Date(appointment.appointmentDate).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {new Date(appointment.appointmentDate).toLocaleDateString()}
                     </p>
                   </div>
-                  <span className={`text-xs font-semibold px-2 py-1 rounded ${
-                    appointment.status === 'pending' ? 'bg-yellow-100 text-yellow-700' :
-                    appointment.status === 'completed' ? 'bg-gray-100 text-gray-800' :
-                    'bg-gray-100 text-gray-700'
-                  }`}>
+                  <span className={`text-xs font-semibold px-2 py-1 rounded ${appointment.status === 'confirmed' ? 'bg-green-100 text-green-700' :
+                      appointment.status === 'scheduled' ? 'bg-blue-100 text-blue-700' :
+                        appointment.status === 'completed' ? 'bg-gray-100 text-gray-800' :
+                          'bg-gray-100 text-gray-700'
+                    }`}>
                     {appointment.status}
                   </span>
                 </div>
@@ -129,7 +129,7 @@ const DoctorDashboard = () => {
         <a href="/doctor/schedule" className="bg-green-600 hover:bg-green-700 text-white py-2 px-3 rounded text-sm font-medium text-center">
           My Schedule
         </a>
-        <a href="/doctor/records" className="bg-blue-600 hover:bg-blue-700 text-white py-2 px-3 rounded text-sm font-medium text-center">
+        <a href="/doctor/patients-medical-records" className="bg-blue-600 hover:bg-blue-700 text-white py-2 px-3 rounded text-sm font-medium text-center">
           Patient Records
         </a>
         <a href="/doctor/profile" className="bg-gray-600 hover:bg-gray-700 text-white py-2 px-3 rounded text-sm font-medium text-center">

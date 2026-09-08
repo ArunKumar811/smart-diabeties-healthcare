@@ -4,7 +4,7 @@ import { AuthContext } from '../../context/AuthContext';
 import {
   HeartPulse, User, Users, Calendar, Clock,
   FileText, Activity, CreditCard, LayoutDashboard,
-  ShieldCheck, PieChart, ClipboardList, Stethoscope, Menu, X
+  ShieldCheck, PieChart, ClipboardList, Stethoscope
 } from 'lucide-react';
 import './Sidebar.css';
 

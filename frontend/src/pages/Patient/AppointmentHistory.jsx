@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
 
@@ -7,7 +7,11 @@ const AppointmentHistory = () => {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
 
-  const fetchAppointments = useCallback(async () => {
+  useEffect(() => {
+    fetchAppointments();
+  }, [filter]);
+
+  const fetchAppointments = async () => {
     try {
       const response = await api.get(`/patient/appointments?status=${filter}`);
       setAppointments(response.data);
@@ -16,15 +20,11 @@ const AppointmentHistory = () => {
     } finally {
       setLoading(false);
     }
-  }, [filter]);
-
-  useEffect(() => {
-    fetchAppointments();
-  }, [fetchAppointments]);
+  };
 
   const filteredAppointments = appointments.filter(appointment => {
-    // Always exclude pending appointments
-    if (appointment.status === 'pending') return false;
+    // Always exclude confirmed appointments
+    if (appointment.status === 'confirmed') return false;
     
     if (filter === 'all') return true;
     return appointment.status === filter;
@@ -49,7 +49,7 @@ const AppointmentHistory = () => {
 
       {/* Filter Buttons */}
       <div className="flex space-x-2 mb-6 flex-wrap">
-        {['all', 'pending', 'reviewed', 'completed', 'cancelled'].map(status => (
+        {['all', 'scheduled', 'cancelled'].map(status => (
           <button
             key={status}
             onClick={() => setFilter(status)}
@@ -99,7 +99,8 @@ const AppointmentHistory = () => {
                         </div>
                       </div>
                       <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                        appointment.status === 'reviewed' ? 'bg-purple-100 text-purple-800' :
+                        appointment.status === 'confirmed' ? 'bg-green-100 text-green-800' :
+                        appointment.status === 'scheduled' ? 'bg-blue-100 text-blue-800' :
                         appointment.status === 'pending' ? 'bg-yellow-100 text-yellow-800' :
                         appointment.status === 'completed' ? 'bg-gray-100 text-gray-800' :
                         appointment.status === 'cancelled' ? 'bg-red-100 text-red-800' :

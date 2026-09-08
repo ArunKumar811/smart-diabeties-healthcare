@@ -2,23 +2,61 @@ const express = require('express');
 const dotenv = require('dotenv');
 const cors = require('cors');
 const morgan = require('morgan');
+const session = require('express-session');
 const connectDB = require('./config/db');
 const createInitialAdmin = require('./utils/createAdmin');
 const seedDemoUsers = require('./utils/seedDatabase');
 const { startAppointmentMonitor } = require('./utils/appointmentMonitor');
+const { startBillingMonitor } = require('./utils/billingMonitor');
 
 // Load env vars
 dotenv.config();
 
-// Connect to database
-connectDB();
+// Passport must be required after dotenv so Google OAuth env vars are available.
+const passport = require('./config/passport');
 
 const app = express();
+const requestBodyLimit = process.env.REQUEST_BODY_LIMIT || '25mb';
 
 // Middleware
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
-app.use(cors());
+const allowedOrigins = (process.env.CORS_ORIGIN
+  ? process.env.CORS_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean)
+  : ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://localhost:3001']
+);
+
+app.use(cors({
+  origin: (origin, callback) => {
+    // Allow non-browser tools or same-origin requests with no Origin header.
+    if (!origin) return callback(null, true);
+    if (allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(new Error(`CORS blocked for origin: ${origin}`));
+  },
+  credentials: true,
+  optionsSuccessStatus: 204
+}));
+
+// Increase payload limit to support patient-uploaded base64 report files.
+app.use(express.json({ limit: requestBodyLimit }));
+app.use(express.urlencoded({ extended: true, limit: requestBodyLimit }));
+
+// Sessions are used only for the short OAuth redirect flow.
+const sessionSecret = process.env.SESSION_SECRET || process.env.JWT_SECRET || 'change-me';
+const isProduction = process.env.NODE_ENV === 'production';
+if (isProduction) {
+  app.set('trust proxy', 1);
+}
+app.use(session({
+  secret: sessionSecret,
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isProduction
+  }
+}));
+app.use(passport.initialize());
+app.use(passport.session());
 
 if (process.env.NODE_ENV === 'development') {
   app.use(morgan('dev'));
@@ -33,7 +71,7 @@ app.use('/api/verify', require('./routes/verify'));
 
 // Test route
 app.get('/', (req, res) => {
-  res.json({ 
+  res.json({
     message: 'Smart Healthcare Management System API',
     version: '1.0.0',
     status: 'running',
@@ -63,7 +101,12 @@ app.get('/', (req, res) => {
 // Error handler (MUST be last)
 app.use((err, req, res, next) => {
   console.error('Unhandled error:', err);
-  res.status(err.status || 500).json({ 
+  if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+    return res.status(413).json({
+      message: `Uploaded file is too large. Please upload a smaller file (server limit: ${requestBodyLimit}).`
+    });
+  }
+  res.status(err.status || 500).json({
     message: err.message || 'Something went wrong!',
     error: process.env.NODE_ENV === 'development' ? err : {}
   });
@@ -71,22 +114,38 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, async () => {
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  console.log(`🚀 Server running in ${process.env.NODE_ENV} mode on port ${PORT}`);
-  console.log(`📍 Server URL: http://localhost:${PORT}`);
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-  
-  // Create initial admin user
-  await createInitialAdmin();
-  
-  // Seed demo users (doctor and patient)
-  await seedDemoUsers();
+const startServer = async () => {
+  try {
+    // Ensure DB is connected before running any model queries.
+    await connectDB();
 
-  // Start background monitor to cancel same-day appointments without prescriptions
-  startAppointmentMonitor();
-  
-  console.log('');
-  console.log('✨ System ready to use!');
-  console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-});
+    app.listen(PORT, async () => {
+      console.log('-------------------------------------------------');
+      console.log(`Server running in ${process.env.NODE_ENV} mode on port ${PORT}`);
+      console.log(`Server URL: http://localhost:${PORT}`);
+      console.log(`Request body limit: ${requestBodyLimit}`);
+      console.log('-------------------------------------------------');
+
+      // Create initial admin user
+      await createInitialAdmin();
+
+      // Seed demo users (doctor and patient)
+      await seedDemoUsers();
+
+      // Start background monitor to cancel same-day appointments without prescriptions
+      startAppointmentMonitor();
+
+      // Start background monitor for billing notifications
+      startBillingMonitor();
+
+      console.log('');
+      console.log('System ready to use!');
+      console.log('-------------------------------------------------');
+    });
+  } catch (error) {
+    console.error('Failed to start server:', error.message);
+    process.exit(1);
+  }
+};
+
+startServer();

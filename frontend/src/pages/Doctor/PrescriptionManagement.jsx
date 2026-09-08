@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
@@ -19,7 +19,13 @@ const PrescriptionManagement = () => {
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState(null);
 
-  const fetchPrescriptions = useCallback(async () => {
+  useEffect(() => {
+    if (appointmentId) {
+      fetchPrescriptions();
+    }
+  }, [appointmentId]);
+
+  const fetchPrescriptions = async () => {
     try {
       const response = await api.get(`/doctor/appointments/${appointmentId}/prescriptions`);
       setAppointment(response.data.appointment);
@@ -29,13 +35,7 @@ const PrescriptionManagement = () => {
     } finally {
       setLoading(false);
     }
-  }, [appointmentId]);
-
-  useEffect(() => {
-    if (appointmentId) {
-      fetchPrescriptions();
-    }
-  }, [appointmentId, fetchPrescriptions]);
+  };
 
   const handleAddPrescription = async (e) => {
     e.preventDefault();

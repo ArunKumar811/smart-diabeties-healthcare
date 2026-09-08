@@ -11,12 +11,16 @@ const {
   getMyMedicalRecords,
   getMyPrescriptions,
   getMyBills,
+  getRazorpayPublicKey,
+  createBillRazorpayOrder,
+  verifyBillRazorpayPayment,
   updateProfile,
   getProfile,
   addHealthData,
   getHealthData,
   markPrescriptionDownloaded,
-  downloadPrescription
+  downloadPrescription,
+  downloadBillInvoice
 } = require('../controllers/patientController');
 const { getDoctorWeeklySchedule } = require('../controllers/doctorController');
 const { protect } = require('../middleware/auth');
@@ -47,6 +51,10 @@ router.patch('/prescriptions/:prescriptionId/mark-downloaded', markPrescriptionD
 router.get('/prescriptions/:prescriptionId/download', downloadPrescription);
 router.get('/prescriptions/export', require('../controllers/patientController').exportPrescriptionsPDF);
 router.get('/bills', getMyBills);
+router.get('/billing/razorpay-key', getRazorpayPublicKey);
+router.post('/bills/:billId/create-order', createBillRazorpayOrder);
+router.post('/bills/:billId/verify-payment', verifyBillRazorpayPayment);
+router.get('/bills/:billId/invoice', downloadBillInvoice);
 router.put('/profile', updateProfile);
 router.get('/profile', getProfile);
 

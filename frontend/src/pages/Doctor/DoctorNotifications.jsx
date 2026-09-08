@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
 
@@ -7,7 +7,13 @@ const DoctorNotifications = () => {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
 
-  const fetchNotifications = useCallback(async () => {
+  useEffect(() => {
+    fetchNotifications();
+    const interval = setInterval(fetchNotifications, 30000);
+    return () => clearInterval(interval);
+  }, [filter]);
+
+  const fetchNotifications = async () => {
     try {
       const url = filter === 'all' 
         ? '/doctor/notifications'
@@ -19,13 +25,7 @@ const DoctorNotifications = () => {
     } finally {
       setLoading(false);
     }
-  }, [filter]);
-
-  useEffect(() => {
-    fetchNotifications();
-    const interval = setInterval(fetchNotifications, 30000);
-    return () => clearInterval(interval);
-  }, [fetchNotifications]);
+  };
 
   const markAsRead = async (notificationId) => {
     try {

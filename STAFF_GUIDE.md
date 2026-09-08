@@ -10,7 +10,7 @@ All internal pages use the main layout with top Navbar and Sidebar.
 Patient Workflow Summary
 1. Patient registers and logs in.
 2. Patient books an appointment or submits health data.
-3. Doctor reviews appointments and/or health data.
+3. Doctor completes appointments and/or health data.
 4. Doctor issues a prescription.
 5. Patient downloads the prescription from the Prescriptions page.
 
@@ -27,9 +27,9 @@ HbA1c reflects average blood sugar over the past 2 to 3 months.
 OGTT is a glucose tolerance test, taken after a specific drink; use if instructed by a doctor.
 
 How Patients Get a Prescription
-After the doctor reviews the case and issues a prescription, the patient sees it in:
+After the doctor completes the case and issues a prescription, the patient sees it in:
 Patient Prescriptions page, and also within Medical History under the Prescriptions tab.
-The record status shows Reviewed after prescription issuance.
+The record status shows Completed after prescription issuance.
 
 Admin Pages
 AdminDashboard.jsx

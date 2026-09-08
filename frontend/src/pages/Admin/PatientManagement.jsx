@@ -1,11 +1,9 @@
-import React, { useState, useEffect, useCallback, useContext } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
-import { AuthContext } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 
 const PatientManagement = () => {
-  const { logout } = useContext(AuthContext);
   const navigate = useNavigate();
   const [patients, setPatients] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -16,8 +14,6 @@ const PatientManagement = () => {
     bloodGroup: '',
     patientId: ''
   });
-  const [searchTerm, setSearchTerm] = useState('');
-  const [sortConfig, setSortConfig] = useState({ key: null, direction: 'ascending' });
 
   const [formData, setFormData] = useState({
     email: '',
@@ -50,16 +46,16 @@ const PatientManagement = () => {
 
       console.log('Fetching patients with params:', params.toString());
       const response = await api.get(`/admin/patients?${params.toString()}`);
-
+      
       console.log('Response status:', response.status);
       console.log('Response data:', response.data);
       console.log('Response data type:', typeof response.data);
       console.log('Is array:', Array.isArray(response.data));
-
+      
       const patientsData = Array.isArray(response.data) ? response.data : [];
       setPatients(patientsData);
       console.log('Patients set to state, count:', patientsData.length);
-
+      
       if (patientsData.length === 0) {
         console.warn('No patients returned from API');
       }
@@ -85,52 +81,6 @@ const PatientManagement = () => {
       [e.target.name]: e.target.value
     });
   };
-
-  const handleSort = (key) => {
-    let direction = 'ascending';
-    if (sortConfig.key === key && sortConfig.direction === 'ascending') {
-      direction = 'descending';
-    }
-    setSortConfig({ key, direction });
-  };
-
-  const processedPatients = React.useMemo(() => {
-    let searchablePatients = patients;
-
-    if (searchTerm) {
-      searchablePatients = searchablePatients.filter(pat => {
-        const fullName = `${pat.userId?.firstName || ''} ${pat.userId?.lastName || ''}`.toLowerCase();
-        const email = (pat.userId?.email || '').toLowerCase();
-        const term = searchTerm.toLowerCase();
-        return fullName.includes(term) || email.includes(term) || pat.patientId?.toLowerCase().includes(term);
-      });
-    }
-
-    if (sortConfig.key !== null) {
-      searchablePatients.sort((a, b) => {
-        let aValue = a[sortConfig.key];
-        let bValue = b[sortConfig.key];
-
-        // Handle nested userId properties
-        if (sortConfig.key === 'name') {
-          aValue = `${a.userId?.firstName} ${a.userId?.lastName}`;
-          bValue = `${b.userId?.firstName} ${b.userId?.lastName}`;
-        } else if (sortConfig.key === 'email' || sortConfig.key === 'phone') {
-          aValue = a.userId?.[sortConfig.key];
-          bValue = b.userId?.[sortConfig.key];
-        }
-
-        if (aValue < bValue) {
-          return sortConfig.direction === 'ascending' ? -1 : 1;
-        }
-        if (aValue > bValue) {
-          return sortConfig.direction === 'ascending' ? 1 : -1;
-        }
-        return 0;
-      });
-    }
-    return searchablePatients;
-  }, [patients, searchTerm, sortConfig]);
 
   const handleInputChange = (e) => {
     setFormData({
@@ -289,11 +239,6 @@ const PatientManagement = () => {
     );
   }
 
-  const handleLogout = () => {
-    logout();
-    navigate('/');
-  };
-
   if (error) {
     return (
       <div className="space-y-6">
@@ -319,12 +264,6 @@ const PatientManagement = () => {
           <h1 className="text-2xl md:text-3xl font-bold text-gray-900 mb-2">👥 Patient Management</h1>
           <p className="text-gray-600">Manage patient information and medical records</p>
         </div>
-        <button
-          onClick={handleLogout}
-          className="px-6 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-semibold transition flex items-center gap-2"
-        >
-          🚪 Logout
-        </button>
       </div>
 
       {/* Add Button */}
@@ -366,18 +305,6 @@ const PatientManagement = () => {
         <div className="flex flex-col md:flex-row gap-4 items-end">
           <div className="flex-1">
             <label className="block text-sm font-medium text-gray-700 mb-1">
-              Live Search (Name/Email/ID)
-            </label>
-            <input
-              type="text"
-              placeholder="Search patients..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full px-3 py-2 border border-green-300 rounded-md focus:ring-2 focus:ring-green-500 focus:border-green-500"
-            />
-          </div>
-          <div className="flex-1">
-            <label className="block text-sm font-medium text-gray-700 mb-1">
               Filter by Blood Group
             </label>
             <select
@@ -414,18 +341,15 @@ const PatientManagement = () => {
             onClick={fetchPatients}
             className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-md font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2"
           >
-            Fetch API Filters
+            Apply Filters
           </button>
           <button
             onClick={() => {
               setFilters({ bloodGroup: '', patientId: '' });
-              setSearchTerm('');
-              setSortConfig({ key: null, direction: 'ascending' });
-              setTimeout(() => fetchPatients(), 0);
             }}
             className="bg-gray-500 hover:bg-gray-600 text-white px-4 py-2 rounded-md font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:ring-offset-2"
           >
-            Clear All
+            Clear Filters
           </button>
         </div>
       </div>
@@ -436,17 +360,17 @@ const PatientManagement = () => {
           <table className="min-w-full divide-y divide-gray-200">
             <thead className="bg-gray-50">
               <tr>
-                <th onClick={() => handleSort('patientId')} className="cursor-pointer hover:bg-gray-100 px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Patient ID {sortConfig.key === 'patientId' ? (sortConfig.direction === 'ascending' ? '↑' : '↓') : ''}
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Patient ID
                 </th>
-                <th onClick={() => handleSort('name')} className="cursor-pointer hover:bg-gray-100 px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Name {sortConfig.key === 'name' ? (sortConfig.direction === 'ascending' ? '↑' : '↓') : ''}
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Name
                 </th>
-                <th onClick={() => handleSort('phone')} className="cursor-pointer hover:bg-gray-100 px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Contact {sortConfig.key === 'phone' ? (sortConfig.direction === 'ascending' ? '↑' : '↓') : ''}
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Contact
                 </th>
-                <th onClick={() => handleSort('bloodGroup')} className="cursor-pointer hover:bg-gray-100 px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Blood Group {sortConfig.key === 'bloodGroup' ? (sortConfig.direction === 'ascending' ? '↑' : '↓') : ''}
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Blood Group
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   Actions
@@ -454,8 +378,8 @@ const PatientManagement = () => {
               </tr>
             </thead>
             <tbody className="bg-white divide-y divide-gray-200">
-              {processedPatients && processedPatients.length > 0 ? (
-                processedPatients.map((patient) => (
+              {patients && patients.length > 0 ? (
+                patients.map((patient) => (
                   <tr key={patient._id} className="hover:bg-gray-50">
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
                       {patient.patientId}

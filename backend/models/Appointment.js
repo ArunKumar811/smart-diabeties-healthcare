@@ -19,6 +19,11 @@ const appointmentSchema = new mongoose.Schema({
     type: Date,
     required: true
   },
+  // Date-only key (YYYY-MM-DD) used for UI display (avoids timezone shifting issues).
+  appointmentDay: {
+    type: String,
+    trim: true
+  },
   timeSlot: {
     startTime: {
       type: String,

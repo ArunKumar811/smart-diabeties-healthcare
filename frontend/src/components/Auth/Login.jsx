@@ -16,6 +16,7 @@ const Login = () => {
   const [loading, setLoading] = useState(false);
   const { login, register } = useContext(AuthContext);
   const navigate = useNavigate();
+  const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
   const demoCredentials = {
     admin: { username: 'admin', password: 'admin123' },
@@ -64,6 +65,11 @@ const Login = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const startGoogleOAuth = () => {
+    const redirect = `${window.location.origin}/oauth/callback`;
+    window.location.href = `${API_URL}/auth/google?redirect=${encodeURIComponent(redirect)}`;
   };
 
   return (
@@ -168,6 +174,24 @@ const Login = () => {
             <button type="submit" disabled={loading} className="w-full py-4 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-lg shadow-blue-200 transition-all active:scale-[0.98] disabled:bg-slate-400">
               {loading ? 'Please wait...' : (isLogin ? 'Sign In' : 'Create Account')}
             </button>
+
+            {isLogin && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-3">
+                  <div className="h-px bg-slate-200 flex-1" />
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">or</span>
+                  <div className="h-px bg-slate-200 flex-1" />
+                </div>
+                <button
+                  type="button"
+                  onClick={startGoogleOAuth}
+                  disabled={loading}
+                  className="w-full py-3 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold rounded-xl shadow-sm transition-all active:scale-[0.98] disabled:bg-slate-100 disabled:text-slate-400"
+                >
+                  Continue with Google
+                </button>
+              </div>
+            )}
 
             {isLogin ? (
               <div className="mt-8 pt-6 border-t border-slate-100 text-center">

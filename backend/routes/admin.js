@@ -23,6 +23,7 @@ const {
   getBillingInsights,
   createBilling,
   updateBilling,
+  sendBillingReminderEmail,
   generateReports, // Verified match with controller
   checkEmailExists
 } = require('../controllers/adminController');
@@ -64,6 +65,7 @@ router.patch('/appointments/:id/status', updateAppointmentStatus);
 router.route('/billings').get(getAllBillings).post(createBilling);
 router.get('/billings/insights', getBillingInsights);
 router.put('/billings/:id', updateBilling);
+router.post('/billings/:id/remind', sendBillingReminderEmail);
 
 router.get('/check-email', checkEmailExists);
 router.get('/reports', generateReports); // Should work now!

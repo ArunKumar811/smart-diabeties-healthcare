@@ -1,8 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useContext } from 'react';
+import { AuthContext } from '../../context/AuthContext';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
 
 const DoctorProfile = () => {
+  const { user } = useContext(AuthContext);
   const [profile, setProfile] = useState({
     specialization: '',
     qualification: '',

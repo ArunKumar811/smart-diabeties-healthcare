@@ -153,21 +153,6 @@ const MedicalHistory = () => {
             {showAddEntry ? 'Hide' : 'Add Monitoring Entry'}
           </button>
 
-          <div className="mt-3 bg-blue-50 border border-blue-200 rounded-lg p-3 text-sm text-blue-900">
-            <p className="mb-2">
-              <span className="font-medium">Fasting:</span> Take this reading after 8 to 12 hours with no food or drinks other than water.
-            </p>
-            <p className="mb-2">
-              <span className="font-medium">Postprandial:</span> Take this reading about 2 hours after a meal.
-            </p>
-            <p className="font-medium mb-1">How the workflow works:</p>
-            <ol className="list-decimal ml-5 space-y-1 text-blue-900">
-              <li>You submit a monitoring entry here.</li>
-              <li>Your doctor reviews it and, if needed, issues a prescription.</li>
-              <li>Once issued, the prescription appears in the Prescriptions tab for download.</li>
-            </ol>
-          </div>
-
           {showAddEntry && (
             <form onSubmit={handleAddEntry} className="mt-4 bg-white border border-gray-200 p-4 rounded-lg space-y-3">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -292,32 +277,29 @@ const MedicalHistory = () => {
                         <div className="flex justify-between items-start mb-4">
                           <div>
                             <div className="flex items-center space-x-3">
-                              {(() => {
-                                const isReviewed = Boolean(record.doctorId) || record.diagnosis === 'Reviewed';
-                                return (
-                                  <>
                               <h3 className="text-lg font-medium text-gray-900">{record.diagnosis || 'Medical Record'}</h3>
-                              <span className={`inline-flex items-center px-3 py-1 rounded-full text-sm font-medium ${isReviewed ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'}`}>
-                                {isReviewed ? 'Reviewed' : 'Pending Review'}
+                              <span className={`inline-flex items-center px-3 py-1 rounded-full text-[10px] font-black uppercase ${(['completed', 'reviewed'].includes((record.diagnosis || '').toLowerCase().trim()) || !!record.doctorId) ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                                {(['completed', 'reviewed'].includes((record.diagnosis || '').toLowerCase().trim()) || !!record.doctorId) ? 'Completed' : 'Pending Review'}
                               </span>
-                                  </>
-                                );
-                              })()}
                             </div>
                             <p className="mt-1 text-sm text-gray-500">
                               {record.doctorId?.userId ? `Dr. ${record.doctorId.userId.firstName} ${record.doctorId.userId.lastName}` : 'Awaiting doctor review'}
                             </p>
                           </div>
                           <div className="text-right">
-                            <p className="text-sm font-medium text-gray-900">
-                              {new Date(record.visitDate).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })}
-                            </p>
                           </div>
                         </div>
 
                         <div className="mt-4 border-t border-gray-200 pt-4">
-                          <h4 className="text-sm font-medium text-gray-900 mb-2">Chief Complaint:</h4>
-                          <p className="text-sm text-gray-600">{record.chiefComplaint}</p>
+                          <h4 className="text-sm font-medium text-gray-900 mb-2">Diagnosis:</h4>
+                          <p className="text-sm text-gray-600">
+                            {(['completed', 'reviewed'].includes((record.diagnosis || '').toLowerCase().trim()) || !!record.doctorId)
+                              ? (['pending doctor review', 'pending clinical review', 'pending review', 'glucose monitoring entry', 'reviewed'].includes((record.diagnosis || '').toLowerCase().trim())
+                                ? 'Completed'
+                                : (record.diagnosis || 'Completed'))
+                              : 'Pending Review'
+                            }
+                          </p>
                         </div>
 
                         {record.symptoms?.length > 0 && (

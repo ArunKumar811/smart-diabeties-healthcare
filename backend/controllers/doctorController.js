@@ -1,10 +1,46 @@
+const mongoose = require('mongoose');
 const Appointment = require('../models/Appointment');
 const Patient = require('../models/Patient');
 const MedicalRecord = require('../models/MedicalRecord');
 const Prescription = require('../models/Prescription');
 const Doctor = require('../models/Doctor');
 const User = require('../models/User');
+const Billing = require('../models/Billing');
 const { generatePrescriptionPdfBuffer } = require('../utils/prescriptionPdf');
+const { sendEmail } = require('../services/emailService');
+
+const parseTimeToMinutes = (timeText) => {
+  if (!timeText || typeof timeText !== 'string') return null;
+  const text = timeText.trim();
+
+  const ampmMatch = text.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (ampmMatch) {
+    let hour = Number(ampmMatch[1]);
+    const minute = Number(ampmMatch[2]);
+    const ampm = ampmMatch[3].toUpperCase();
+    if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 1 || hour > 12 || minute < 0 || minute > 59) {
+      return null;
+    }
+    if (ampm === 'AM') {
+      if (hour === 12) hour = 0;
+    } else if (hour !== 12) {
+      hour += 12;
+    }
+    return (hour * 60) + minute;
+  }
+
+  const hhmmMatch = text.match(/^(\d{1,2}):(\d{2})$/);
+  if (hhmmMatch) {
+    const hour = Number(hhmmMatch[1]);
+    const minute = Number(hhmmMatch[2]);
+    if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+      return null;
+    }
+    return (hour * 60) + minute;
+  }
+
+  return null;
+};
 
 // @desc    Get doctor dashboard
 // @route   GET /api/doctor/dashboard
@@ -28,8 +64,8 @@ const getDashboard = async (req, res) => {
       status: { $nin: ['cancelled'] }
     });
 
-    const totalPatients = await Appointment.distinct('patientId', { 
-      doctorId: doctor._id 
+    const totalPatients = await Appointment.distinct('patientId', {
+      doctorId: doctor._id
     });
 
     const upcomingAppointments = await Appointment.find({
@@ -37,12 +73,12 @@ const getDashboard = async (req, res) => {
       appointmentDate: { $gte: new Date() },
       status: 'pending'
     })
-    .populate({
-      path: 'patientId',
-      populate: { path: 'userId', select: 'firstName lastName phone' }
-    })
-    .sort({ appointmentDate: 1 })
-    .limit(5);
+      .populate({
+        path: 'patientId',
+        populate: { path: 'userId', select: 'firstName lastName phone' }
+      })
+      .sort({ appointmentDate: 1 })
+      .limit(5);
 
     res.json({
       stats: {
@@ -63,8 +99,16 @@ const getDashboard = async (req, res) => {
 const getMyAppointments = async (req, res) => {
   try {
     const doctor = await Doctor.findOne({ userId: req.user._id });
-    const { status, date } = req.query;
     
+    if (!doctor) {
+      console.log('❌ Doctor profile not found for user:', req.user._id);
+      return res.status(404).json({ message: 'Doctor profile not found. Please complete your profile setup.' });
+    }
+
+    console.log('✅ Doctor found:', doctor._id);
+
+    const { status, date } = req.query;
+
     let query = { doctorId: doctor._id };
 
     if (status === 'review') {
@@ -83,15 +127,24 @@ const getMyAppointments = async (req, res) => {
       query.appointmentDate = { $gte: startDate, $lte: endDate };
     }
 
+    console.log('🔍 Query:', JSON.stringify(query));
+
     const appointments = await Appointment.find(query)
       .populate({
         path: 'patientId',
-        populate: { path: 'userId', select: 'firstName lastName phone email' }
+        populate: { path: 'userId', select: 'firstName lastName phone email dateOfBirth gender' }
       })
       .sort({ appointmentDate: 1 });
 
+    console.log(`📋 Found ${appointments.length} appointments for doctor ${doctor._id}`);
+    
+    if (appointments.length === 0) {
+      console.log('⚠️ No appointments found. Query was:', query);
+    }
+
     res.json(appointments);
   } catch (error) {
+    console.error('❌ Error in getMyAppointments:', error);
     res.status(500).json({ message: error.message });
   }
 };
@@ -107,9 +160,8 @@ const updateAppointmentStatus = async (req, res) => {
     const update = {};
     if (notes !== undefined) update.notes = notes;
 
-    // If doctor marks appointment as reviewed, consider it completed and set end time
-    if (reviewed === true || status === 'reviewed') {
-      update.status = 'reviewed';
+    if (reviewed === true || status === 'completed') {
+      update.status = 'completed';
       update.reviewedAt = new Date();
       update.appointmentEndTime = new Date();
     } else if (status) {
@@ -155,69 +207,198 @@ const getPatientInfo = async (req, res) => {
 // @access  Private/Doctor
 const getPatientRecords = async (req, res) => {
   try {
+    const doctor = await Doctor.findOne({ userId: req.user._id });
     const patient = await Patient.findById(req.params.patientId)
       .populate('userId', '-password');
+
+    if (!doctor) {
+      return res.status(404).json({ message: 'Doctor profile not found' });
+    }
 
     if (!patient) {
       return res.status(404).json({ message: 'Patient not found' });
     }
 
-    const medicalRecords = await MedicalRecord.find({
-      patientId: patient._id 
-    })
-    .populate({
-      path: 'doctorId',
-      populate: { path: 'userId', select: 'firstName lastName' }
-    })
-    .sort({ visitDate: -1 });
+    const linkedVisitIds = Array.isArray(patient.visits)
+      ? patient.visits.filter(Boolean)
+      : [];
+
+    const medicalRecordQuery = linkedVisitIds.length > 0
+      ? {
+        $or: [
+          { patientId: patient._id },
+          { _id: { $in: linkedVisitIds } }
+        ]
+      }
+      : { patientId: patient._id };
+
+    // Backfill: if this doctor has already issued at least one prescription for the patient,
+    // mark patient-submitted health data and any pending medical records as completed.
+    const hasDoctorPrescription = await Prescription.exists({
+      patientId: patient._id,
+      doctorId: doctor._id
+    });
+
+    if (hasDoctorPrescription) {
+      await Patient.updateOne(
+        { _id: patient._id },
+        {
+          $set: {
+            'healthData.$[elem].status': 'Completed',
+            'healthData.$[elem].reviewedBy': doctor._id
+          }
+        },
+        {
+          arrayFilters: [{ 'elem.status': { $ne: 'Completed' } }]
+        }
+      ).catch(err => console.warn('Failed to backfill patient health data status:', err.message));
+
+      await MedicalRecord.updateMany(
+        {
+          patientId: patient._id,
+          $or: [{ doctorId: { $exists: false } }, { doctorId: null }],
+          diagnosis: {
+            $in: [
+              'Pending Review',
+              'Pending clinical review',
+              'Pending doctor review',
+              'Glucose monitoring entry'
+            ]
+          }
+        },
+        {
+          $set: {
+            doctorId: doctor._id,
+            diagnosis: 'Completed'
+          }
+        }
+      ).catch(err => console.warn('Failed to backfill pending medical records:', err.message));
+    }
+
+    const fetchedMedicalRecords = await MedicalRecord.find(medicalRecordQuery)
+      .populate({
+        path: 'doctorId',
+        populate: { path: 'userId', select: 'firstName lastName' }
+      })
+      .sort({ visitDate: -1 });
+
+    // Deduplicate records that may match both patientId and visits reference.
+    const seenRecordIds = new Set();
+    const medicalRecords = fetchedMedicalRecords.filter((record) => {
+      const key = String(record._id);
+      if (seenRecordIds.has(key)) return false;
+      seenRecordIds.add(key);
+      return true;
+    });
 
     // Include patient self-submitted health-data entries in doctor history view
     // so previous records are visible even before doctor review.
     const healthDataEntries = Array.isArray(patient.healthData)
       ? patient.healthData.map((entry) => ({
-          _id: entry._id,
-          patientId: patient._id,
-          doctorId: null,
-          visitDate: entry.testDate || entry.date,
-          createdAt: entry.date || entry.testDate || new Date(),
-          chiefComplaint: 'Patient-submitted glucose monitoring update',
-          diagnosis: 'Pending doctor review',
-          symptoms: [],
-          vitalSigns: {},
-          glucoseMonitoring: {
-            testDate: entry.testDate,
-            fastingPlasmaGlucose: entry.fastingPlasmaGlucose,
-            postprandialGlucose: entry.postprandialGlucose,
-            randomBloodGlucose: entry.randomBloodGlucose,
-            hba1c: entry.hba1c,
-            serumInsulin: entry.serumInsulin,
-            ogttResult: entry.ogttResult,
-            age: entry.age,
-            gender: entry.gender,
-            remarks: entry.remarks
-          },
-          imageUrl: entry.imageUrl,
-          notes: entry.remarks,
-          sourceType: 'patient_health_data'
-        }))
+        _id: entry._id,
+        patientId: patient._id,
+        doctorId: entry.reviewedBy || (hasDoctorPrescription ? doctor._id : null),
+        visitDate: entry.testDate || entry.date,
+        createdAt: entry.date || entry.testDate || new Date(),
+        chiefComplaint: 'Patient-submitted glucose monitoring update',
+        status: entry.reviewedBy || hasDoctorPrescription ? 'completed' : 'pending',
+        diagnosis: entry.reviewedBy || hasDoctorPrescription ? 'Completed' : (entry.status || 'Pending Review'),
+        symptoms: [],
+        vitalSigns: {},
+        glucoseMonitoring: {
+          testDate: entry.testDate,
+          fastingPlasmaGlucose: entry.fastingPlasmaGlucose,
+          postprandialGlucose: entry.postprandialGlucose,
+          randomBloodGlucose: entry.randomBloodGlucose,
+          hba1c: entry.hba1c,
+          serumInsulin: entry.serumInsulin,
+          ogttResult: entry.ogttResult,
+          age: entry.age,
+          gender: entry.gender,
+          remarks: entry.remarks
+        },
+        imageUrl: entry.imageUrl,
+        notes: entry.remarks,
+        sourceType: 'patient_health_data'
+      }))
       : [];
 
-    const mergedMedicalRecords = [...medicalRecords, ...healthDataEntries]
+    // Include legacy medical-history conditions saved directly on patient profile.
+    const legacyMedicalHistoryEntries = Array.isArray(patient.medicalHistory)
+      ? patient.medicalHistory.map((entry) => ({
+        _id: entry._id,
+        patientId: patient._id,
+        doctorId: null,
+        visitDate: entry.diagnosedDate,
+        createdAt: entry.diagnosedDate || patient.createdAt || new Date(),
+        chiefComplaint: 'Legacy patient medical history',
+        diagnosis: entry.condition || 'Medical history entry',
+        symptoms: [],
+        vitalSigns: {},
+        treatmentPlan: entry.status ? `Condition status: ${entry.status}` : '',
+        notes: entry.status ? `Legacy record status: ${entry.status}` : '',
+        sourceType: 'patient_legacy_history'
+      }))
+      : [];
+
+    const mergedMedicalRecords = [...medicalRecords, ...healthDataEntries, ...legacyMedicalHistoryEntries]
       .sort((a, b) => new Date(b.visitDate || b.createdAt || 0) - new Date(a.visitDate || a.createdAt || 0));
 
-    const prescriptions = await Prescription.find({ 
-      patientId: patient._id 
+    const prescriptions = await Prescription.find({
+      patientId: patient._id
     })
-    .populate({
-      path: 'doctorId',
-      populate: { path: 'userId', select: 'firstName lastName' }
-    })
-    .sort({ createdAt: -1 });
+      .populate({
+        path: 'doctorId',
+        populate: { path: 'userId', select: 'firstName lastName' }
+      })
+      .sort({ createdAt: -1 });
+
+    // Also expose patient health-data uploads as lab reports so doctors can
+    // review uploaded PDFs/images from the Lab Reports section.
+    const derivedHealthLabReports = Array.isArray(patient.healthData)
+      ? patient.healthData
+        .filter((entry) => entry && entry.imageUrl)
+        .map((entry) => ({
+          reportId: `health-${entry._id}`,
+          patientName: patient.name,
+          patientAge: patient.age,
+          patientGender: patient.gender,
+          patientIdText: patient.patientId,
+          doctorName: 'Patient Submitted',
+          labName: 'Patient Uploaded Report',
+          sampleCollectedDate: entry.testDate || entry.date,
+          reportDate: entry.testDate || entry.date || new Date(),
+          testType: 'Sugar (Diabetes)',
+          fastingStatus: 'Unknown',
+          tests: {
+            fbs: entry.fastingPlasmaGlucose !== undefined && entry.fastingPlasmaGlucose !== null
+              ? { result: entry.fastingPlasmaGlucose, unit: 'mg/dL', referenceRange: '70-99' }
+              : {},
+            ppbs: entry.postprandialGlucose !== undefined && entry.postprandialGlucose !== null
+              ? { result: entry.postprandialGlucose, unit: 'mg/dL', referenceRange: '<140' }
+              : {},
+            rbs: entry.randomBloodGlucose !== undefined && entry.randomBloodGlucose !== null
+              ? { result: entry.randomBloodGlucose, unit: 'mg/dL', referenceRange: '<200' }
+              : {},
+            hba1c: entry.hba1c !== undefined && entry.hba1c !== null
+              ? { result: entry.hba1c, unit: '%', referenceRange: '<5.7' }
+              : {}
+          },
+          notes: entry.remarks || '',
+          documents: [{
+            fileName: 'Patient Uploaded Report',
+            fileUrl: entry.imageUrl,
+            fileType: String(entry.imageUrl).startsWith('data:application/pdf') ? 'application/pdf' : 'image',
+            uploadDate: entry.date || new Date()
+          }]
+        }))
+      : [];
 
     res.json({
       patient,
       medicalRecords: mergedMedicalRecords,
-      prescriptions
+      prescriptions,
+      labReports: [...(patient.labReports || []), ...derivedHealthLabReports]
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -252,6 +433,43 @@ const createMedicalRecord = async (req, res) => {
       return res.status(404).json({ message: 'Patient not found' });
     }
 
+    // Prevent accidental duplicate submissions (double-click / retry) by reusing
+    // a very recent identical record for the same doctor + patient.
+    try {
+      const cutoff = new Date(Date.now() - (2 * 60 * 1000)); // 2 minutes
+      const duplicateQuery = {
+        patientId,
+        doctorId: doctor._id,
+        chiefComplaint,
+        diagnosis,
+        createdAt: { $gte: cutoff }
+      };
+
+      const rawSymptoms = req.body?.symptoms;
+      if (Array.isArray(rawSymptoms) && rawSymptoms.length > 0) {
+        const normalizedSymptoms = rawSymptoms
+          .map((s) => String(s || '').trim())
+          .filter(Boolean);
+        if (normalizedSymptoms.length > 0) {
+          duplicateQuery.symptoms = { $all: normalizedSymptoms, $size: normalizedSymptoms.length };
+        }
+      }
+
+      if (typeof req.body?.notes === 'string' && req.body.notes.trim()) {
+        duplicateQuery.notes = req.body.notes.trim();
+      }
+
+      const existing = await MedicalRecord.findOne(duplicateQuery).sort({ createdAt: -1 });
+      if (existing) {
+        return res.status(200).json({
+          message: 'Medical record already exists',
+          medicalRecord: existing
+        });
+      }
+    } catch (dupErr) {
+      console.warn('Duplicate medical record guard failed:', dupErr.message);
+    }
+
     const medicalRecord = await MedicalRecord.create({
       ...req.body,
       doctorId: doctor._id
@@ -261,6 +479,35 @@ const createMedicalRecord = async (req, res) => {
     await Patient.findByIdAndUpdate(patientId, {
       $push: { visits: medicalRecord._id }
     }).catch(err => console.warn('Failed to push visit to patient:', err.message));
+
+    // Complete the relevant queued appointment so it is removed from
+    // "Needs Review" even if the frontend did not pass appointmentId.
+    const completedAt = new Date();
+    const baseCompletionUpdate = {
+      $set: {
+        status: 'completed',
+        reviewedAt: completedAt,
+        appointmentEndTime: completedAt
+      }
+    };
+
+    if (req.body?.appointmentId) {
+      await Appointment.findOneAndUpdate(
+        { _id: req.body.appointmentId, doctorId: doctor._id, patientId },
+        baseCompletionUpdate
+      ).catch(err => console.warn('Failed to mark appointment completed after review:', err.message));
+    } else {
+      await Appointment.findOneAndUpdate(
+        {
+          doctorId: doctor._id,
+          patientId,
+          status: { $in: ['pending', 'scheduled', 'in-progress'] },
+          appointmentDate: { $lte: new Date() }
+        },
+        baseCompletionUpdate,
+        { sort: { appointmentDate: 1, createdAt: 1 } }
+      ).catch(err => console.warn('Failed to auto-complete pending appointment after review:', err.message));
+    }
 
     // If there are labTests in the record, convert sugar-related tests
     // into structured labReports entries on the patient document
@@ -294,12 +541,14 @@ const createMedicalRecord = async (req, res) => {
         const hasSugar = Object.values(tests).some(obj => obj && Object.keys(obj).length > 0);
         if (hasSugar) {
           const doctorUser = await User.findById(req.user._id).select('firstName lastName').lean();
+          const readingAge = medicalRecord?.glucoseMonitoring?.age;
+          const readingGender = medicalRecord?.glucoseMonitoring?.gender;
 
           const reportObj = {
             reportId: medicalRecord._id.toString(),
             patientName: patient.name,
-            patientAge: patient.age,
-            patientGender: patient.gender,
+            patientAge: (typeof readingAge === 'number' ? readingAge : undefined) ?? patient.age,
+            patientGender: readingGender || patient.gender,
             patientIdText: patient.patientId || patient.patientId,
             doctorName: doctorUser ? `${doctorUser.firstName || ''} ${doctorUser.lastName || ''}`.trim() : undefined,
             labName: (medicalRecord.labName) || 'Unknown',
@@ -321,9 +570,9 @@ const createMedicalRecord = async (req, res) => {
       }
     }
 
-    res.status(201).json({ 
-      message: 'Medical record created successfully', 
-      medicalRecord 
+    res.status(201).json({
+      message: 'Medical record created successfully',
+      medicalRecord
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -357,6 +606,8 @@ const updateMedicalRecord = async (req, res) => {
 const createPrescription = async (req, res) => {
   try {
     const doctor = await Doctor.findOne({ userId: req.user._id });
+    let resolvedPatientId = req.body.patientId;
+    let resolvedAppointment = null;
 
     if (!doctor) {
       return res.status(404).json({ message: 'Doctor profile not found' });
@@ -364,38 +615,43 @@ const createPrescription = async (req, res) => {
 
     // If appointmentId is provided, verify that the doctor is assigned to this appointment
     if (req.body.appointmentId) {
-      const appointment = await Appointment.findById(req.body.appointmentId);
-      
-      if (!appointment) {
+      resolvedAppointment = await Appointment.findById(req.body.appointmentId);
+
+      if (!resolvedAppointment) {
         return res.status(404).json({ message: 'Appointment not found' });
       }
 
-        // Check if the doctor is the one assigned to this appointment
-        if (!appointment.doctorId.equals(doctor._id)) {
-          return res.status(403).json({ 
-            message: 'You can only create prescriptions for your own appointments' 
-          });
-        }
+      // Check if the doctor is the one assigned to this appointment
+      if (!resolvedAppointment.doctorId.equals(doctor._id)) {
+        return res.status(403).json({
+          message: 'You can only create prescriptions for your own appointments'
+        });
+      }
 
-        // NOTE: Removed strict status and time-based locking so doctors can create
-        // prescriptions regardless of the current time/status of the appointment.
-        // This avoids locking the prescription creation until appointment start.
+      // Some frontend flows only send appointmentId; derive patientId from appointment.
+      if (!resolvedPatientId && resolvedAppointment.patientId) {
+        resolvedPatientId = resolvedAppointment.patientId;
+      }
+
+      // NOTE: Removed strict status and time-based locking so doctors can create
+      // prescriptions regardless of the current time/status of the appointment.
+      // This avoids locking the prescription creation until appointment start.
     }
 
     // Map frontend 'medicines' -> schema 'medications'
     const medications = Array.isArray(req.body.medicines)
       ? req.body.medicines.map(m => ({
-          medicineName: m.name,
-          dosage: m.dosage,
-          frequency: m.frequency || '',
-          duration: m.duration,
-          instructions: m.instructions || '',
-          medicineType: m.medicineType || undefined
-        }))
+        medicineName: m.name,
+        dosage: m.dosage,
+        frequency: m.frequency || '',
+        duration: m.duration,
+        instructions: m.instructions || '',
+        medicineType: m.medicineType || undefined
+      }))
       : req.body.medications || [];
 
     const prescriptionData = {
-      patientId: req.body.patientId,
+      patientId: resolvedPatientId,
       appointmentId: req.body.appointmentId,
       medications,
       diagnosis: req.body.diagnosis || req.body.diagnosis,
@@ -416,35 +672,53 @@ const createPrescription = async (req, res) => {
 
     const prescription = await Prescription.create(prescriptionData);
 
-    // Mark latest patient-submitted entry as reviewed when doctor issues prescription
-    if (req.body.patientId) {
-      const pendingRecord = await MedicalRecord.findOne({
-        patientId: req.body.patientId,
-        $or: [{ doctorId: { $exists: false } }, { doctorId: null }],
-        diagnosis: { $in: ['Pending clinical review', 'Pending doctor review', 'Glucose monitoring entry'] }
-      }).sort({ visitDate: -1 });
-
-      if (pendingRecord) {
-        pendingRecord.doctorId = doctor._id;
-        pendingRecord.diagnosis = 'Reviewed';
-        if (!pendingRecord.notes) {
-          pendingRecord.notes = 'Reviewed after prescription issuance.';
-        }
-        await pendingRecord.save();
-      }
-    }
-
-    // Link prescription to appointment and mark as reviewed on completion.
-    if (req.body.appointmentId) {
-      await Appointment.findByIdAndUpdate(
-        req.body.appointmentId,
+    // Mark all pending patient-submitted entries as reviewed when doctor issues prescription
+    if (resolvedPatientId) {
+      await MedicalRecord.updateMany(
         {
-          prescription: prescription._id,
-          status: 'reviewed',
-          reviewedAt: new Date(),
-          appointmentEndTime: new Date()
+          patientId: resolvedPatientId,
+          $or: [{ doctorId: { $exists: false } }, { doctorId: null }],
+          diagnosis: {
+            $in: [
+              'Pending Review',
+              'Pending clinical review',
+              'Pending doctor review',
+              'Glucose monitoring entry'
+            ]
+          }
+        },
+        {
+          $set: {
+            doctorId: doctor._id,
+            diagnosis: 'Completed',
+            notes: 'Automatically completed after prescription issuance.'
+          }
         }
       );
+    }
+
+    // Link prescription to appointment and mark the review completed when prescription is issued.
+    if (req.body.appointmentId) {
+      const appointmentQuery = mongoose.Types.ObjectId.isValid(req.body.appointmentId)
+        ? { _id: req.body.appointmentId }
+        : { appointmentId: req.body.appointmentId };
+
+      const appointment = await Appointment.findOne(appointmentQuery);
+      if (appointment) {
+        await Appointment.findOneAndUpdate(
+          appointmentQuery,
+          {
+            prescription: prescription._id,
+            status: 'completed',
+            reviewedAt: new Date(),
+            appointmentEndTime: new Date()
+          }
+        );
+
+        if (!resolvedPatientId && appointment.patientId) {
+          resolvedPatientId = appointment.patientId;
+        }
+      }
     }
 
     // Link prescription to patient document for quick access
@@ -454,9 +728,48 @@ const createPrescription = async (req, res) => {
       }).catch(err => console.warn('Failed to push prescription to patient:', err.message));
     }
 
-    res.status(201).json({ 
-      message: 'Prescription created successfully', 
-      prescription 
+    // Mark any pending patient-submitted health data entries as reviewed
+    if (resolvedPatientId) {
+      await Patient.updateOne(
+        { _id: resolvedPatientId },
+        {
+          $set: {
+            'healthData.$[elem].status': 'Completed',
+            'healthData.$[elem].reviewedBy': doctor._id
+          }
+        },
+        {
+          arrayFilters: [{ 'elem.status': { $ne: 'Completed' } }]
+        }
+      ).catch(err => console.warn('Failed to mark health data reviewed:', err.message));
+    }
+
+    try {
+      await Billing.create({
+        patientId: prescription.patientId,
+        appointmentId: prescription.appointmentId,
+        items: [
+          {
+            description: 'Consultation & Prescription Charges',
+            quantity: 1,
+            unitPrice: 200,
+            total: 200,
+            category: 'consultation'
+          }
+        ],
+        subtotal: 200,
+        totalAmount: 200,
+        paymentStatus: 'pending',
+        notes: `Automatically generated for Prescription #${prescription.prescriptionId || prescription._id}`
+      });
+      console.log(`Auto-bill created for patient: ${prescription.patientId}`);
+    } catch (billError) {
+      console.error('Failed to create auto-bill:', billError.message);
+    }
+
+    res.status(201).json({
+      message: 'Prescription created successfully',
+      prescription
     });
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -527,29 +840,64 @@ const createAppointmentPrescription = async (req, res) => {
       notes: req.body.instructions || ''
     });
 
-    const pendingRecord = await MedicalRecord.findOne({
-      patientId: appointment.patientId,
-      $or: [{ doctorId: { $exists: false } }, { doctorId: null }],
-      diagnosis: { $in: ['Pending clinical review', 'Pending doctor review', 'Glucose monitoring entry'] }
-    }).sort({ visitDate: -1 });
-
-    if (pendingRecord) {
-      pendingRecord.doctorId = doctor._id;
-      pendingRecord.diagnosis = 'Reviewed';
-      if (!pendingRecord.notes) {
-        pendingRecord.notes = 'Reviewed after prescription issuance.';
+    // 1. Bulk update existing MedicalRecord entries
+    await MedicalRecord.updateMany(
+      {
+        patientId: appointment.patientId,
+        $or: [{ doctorId: { $exists: false } }, { doctorId: null }],
+        diagnosis: { $in: ['Pending Review', 'Pending clinical review', 'Pending doctor review', 'Glucose monitoring entry'] }
+      },
+      {
+        $set: {
+          doctorId: doctor._id,
+          diagnosis: 'Completed'
+        }
       }
-      await pendingRecord.save();
-    }
+    );
+
+    // 2. Bulk update Patient.healthData sub-entries
+    await Patient.updateOne(
+      { _id: appointment.patientId },
+      {
+        $set: {
+          "healthData.$[elem].status": "Completed",
+          "healthData.$[elem].reviewedBy": doctor._id
+        }
+      },
+      {
+        arrayFilters: [{ "elem.status": { $ne: "Completed" } }]
+      }
+    );
 
     await Appointment.findByIdAndUpdate(appointment._id, {
       prescription: prescription._id,
-      status: 'reviewed',
+      status: 'completed',
       reviewedAt: new Date(),
       appointmentEndTime: new Date()
     });
 
     res.status(201).json({ message: 'Prescription created successfully', prescription });
+
+    // AUTO-BILLING: Create a bill of 200
+    try {
+      await Billing.create({
+        patientId: prescription.patientId,
+        appointmentId: prescription.appointmentId,
+        items: [{
+          description: 'Consultation & Prescription Charges',
+          quantity: 1,
+          unitPrice: 200,
+          total: 200,
+          category: 'consultation'
+        }],
+        subtotal: 200,
+        totalAmount: 200,
+        paymentStatus: 'pending',
+        notes: `Automatically generated for Prescription #${prescription.prescriptionId || prescription._id}`
+      });
+    } catch (billError) {
+      console.error('Failed to create auto-bill:', billError.message);
+    }
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -649,14 +997,49 @@ const downloadPrescriptionPdf = async (req, res) => {
 const sendPrescriptionToPatient = async (req, res) => {
   try {
     const doctor = await Doctor.findOne({ userId: req.user._id });
-    const prescription = await Prescription.findOneAndUpdate(
-      { _id: req.params.prescriptionId, doctorId: doctor._id },
-      { sentAt: new Date() },
-      { new: true }
-    );
+    const prescription = await Prescription.findOne({
+      _id: req.params.prescriptionId,
+      doctorId: doctor._id
+    }).populate({
+      path: 'patientId',
+      populate: { path: 'userId', select: 'firstName lastName email' }
+    });
 
     if (!prescription) return res.status(404).json({ message: 'Prescription not found' });
-    res.json({ message: 'Prescription sent to patient', prescription });
+
+    if (prescription.sentAt) {
+      return res.json({ message: 'Prescription already sent to patient', prescription });
+    }
+
+    const patientUser = prescription.patientId?.userId;
+    const to = patientUser?.email;
+    if (!to) return res.status(400).json({ message: 'Patient email not found for this prescription' });
+
+    const patientName = `${patientUser?.firstName || ''} ${patientUser?.lastName || ''}`.trim() || 'Patient';
+    const doctorName = `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim() || 'Doctor';
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+    const prescriptionUrl = `${frontendUrl}/patient/prescriptions`;
+    const presRef = prescription.prescriptionId || String(prescription._id);
+
+    const subject = `Prescription ready: ${presRef}`;
+    const text = [
+      `Hello ${patientName},`,
+      '',
+      `Dr. ${doctorName} reviewed your consultation and your prescription is ready.`,
+      `Prescription: ${presRef}`,
+      '',
+      `You can view/download it here: ${prescriptionUrl}`,
+      '',
+      'Thank you,',
+      'Smart Healthcare System'
+    ].join('\n');
+
+    const emailResult = await sendEmail({ to, subject, text });
+
+    prescription.sentAt = new Date();
+    await prescription.save();
+
+    res.json({ message: 'Prescription sent to patient', prescription, email: emailResult });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -909,6 +1292,11 @@ const getDoctorWeeklySchedule = async (req, res) => {
       return `${y}-${m}-${d}`;
     };
 
+    const isSameLocalDay = (a, b) =>
+      a.getFullYear() === b.getFullYear()
+      && a.getMonth() === b.getMonth()
+      && a.getDate() === b.getDate();
+
     // Rolling 7-day window starting today
     const startDate = new Date();
     startDate.setHours(0, 0, 0, 0);
@@ -939,12 +1327,23 @@ const getDoctorWeeklySchedule = async (req, res) => {
         return aptDate.toDateString() === dayDate.toDateString();
       });
 
+      const now = new Date();
+      const endMinutes = parseTimeToMinutes(scheduleForDay?.endTime);
+      const nowMinutes = now.getHours() * 60 + now.getMinutes();
+      const isBookingClosedForDay = Boolean(
+        scheduleForDay?.isAvailable
+        && isSameLocalDay(dayDate, now)
+        && endMinutes !== null
+        && nowMinutes >= endMinutes
+      );
+
       weeklyData[day] = {
         date: getLocalDateString(dayDate),
         displayDate: dayDate.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }),
         schedule: scheduleForDay || { day, startTime: '', endTime: '', isAvailable: false },
         appointmentCount: appointmentsForDay.length,
-        availableSlots: doctor.slotsPerDay - appointmentsForDay.length
+        availableSlots: isBookingClosedForDay ? 0 : (doctor.slotsPerDay - appointmentsForDay.length),
+        bookingClosedForDay: isBookingClosedForDay
       };
     }
 

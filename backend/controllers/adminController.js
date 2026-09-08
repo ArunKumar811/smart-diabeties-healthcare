@@ -5,6 +5,7 @@ const Appointment = require('../models/Appointment');
 const Billing = require('../models/Billing');
 const MedicalRecord = require('../models/MedicalRecord');
 const Prescription = require('../models/Prescription');
+const { sendEmail } = require('../services/emailService');
 
 // ============= DASHBOARD =============
 
@@ -123,6 +124,25 @@ const createUser = async (req, res) => {
     }
 
     const usernameExists = await User.findOne({ username });
+    const buildPatientData = (userId) => ({
+      userId,
+      bloodGroup: req.body.bloodGroup || undefined,
+      height: req.body.height !== undefined && req.body.height !== null && req.body.height !== '' ? Number(req.body.height) : undefined,
+      weight: req.body.weight !== undefined && req.body.weight !== null && req.body.weight !== '' ? Number(req.body.weight) : undefined,
+      emergencyContact: req.body.emergencyContact && req.body.emergencyContact.name ? {
+        name: req.body.emergencyContact.name,
+        relationship: req.body.emergencyContact.relationship || undefined,
+        phone: req.body.emergencyContact.phone || undefined
+      } : undefined,
+      allergies: Array.isArray(req.body.allergies) ? req.body.allergies : [],
+      currentMedications: Array.isArray(req.body.currentMedications) ? req.body.currentMedications : [],
+      insuranceInfo: req.body.insuranceInfo && req.body.insuranceInfo.provider ? {
+        provider: req.body.insuranceInfo.provider,
+        policyNumber: req.body.insuranceInfo.policyNumber || undefined,
+        validUntil: req.body.insuranceInfo.validUntil || undefined
+      } : undefined
+    });
+
     if (usernameExists) {
       // If username exists, append a random number
       const newUsername = `${username}${Math.floor(Math.random() * 10000)}`;
@@ -149,24 +169,7 @@ const createUser = async (req, res) => {
       // Create role-specific profile
       if (role === 'patient') {
         console.log('Creating patient with userId:', user._id);
-        const patientData = {
-          userId: user._id,
-          bloodGroup: req.body.bloodGroup,
-          height: req.body.height,
-          weight: req.body.weight,
-          emergencyContact: req.body.emergencyContact && req.body.emergencyContact.name ? {
-            name: req.body.emergencyContact.name,
-            relationship: req.body.emergencyContact.relationship,
-            phone: req.body.emergencyContact.phone
-          } : undefined,
-          allergies: Array.isArray(req.body.allergies) ? req.body.allergies : [],
-          currentMedications: Array.isArray(req.body.currentMedications) ? req.body.currentMedications : [],
-          insuranceInfo: req.body.insuranceInfo && req.body.insuranceInfo.provider ? {
-            provider: req.body.insuranceInfo.provider,
-            policyNumber: req.body.insuranceInfo.policyNumber,
-            validUntil: req.body.insuranceInfo.validUntil
-          } : undefined
-        };
+        const patientData = buildPatientData(user._id);
         console.log('Patient data:', patientData);
         const patient = await Patient.create(patientData);
         console.log('Patient created successfully:', patient.patientId);
@@ -216,24 +219,7 @@ const createUser = async (req, res) => {
 
     if (role === 'patient') {
       console.log('Creating patient with userId:', user._id);
-      const patientData = {
-        userId: user._id,
-        bloodGroup: req.body.bloodGroup,
-        height: req.body.height,
-        weight: req.body.weight,
-        emergencyContact: req.body.emergencyContact && req.body.emergencyContact.name ? {
-          name: req.body.emergencyContact.name,
-          relationship: req.body.emergencyContact.relationship,
-          phone: req.body.emergencyContact.phone
-        } : undefined,
-        allergies: Array.isArray(req.body.allergies) ? req.body.allergies : [],
-        currentMedications: Array.isArray(req.body.currentMedications) ? req.body.currentMedications : [],
-        insuranceInfo: req.body.insuranceInfo && req.body.insuranceInfo.provider ? {
-          provider: req.body.insuranceInfo.provider,
-          policyNumber: req.body.insuranceInfo.policyNumber,
-          validUntil: req.body.insuranceInfo.validUntil
-        } : undefined
-      };
+      const patientData = buildPatientData(user._id);
       console.log('Patient data:', patientData);
       
       // Retry logic for duplicate patientId
@@ -293,8 +279,11 @@ const createUser = async (req, res) => {
       errorMessage = 'Failed to generate patient ID. Please try again.';
     } else if (error.message.includes('duplicate key') || error.code === 11000) {
       errorMessage = 'A user with this email already exists.';
+    } else if (error.message.includes('validation failed') && error.errors) {
+      const details = Object.values(error.errors).map((e) => e.message).join('; ');
+      errorMessage = `Validation error: ${details}`;
     } else if (error.message.includes('validation failed')) {
-      errorMessage = `Validation error: Please check all required fields.`;
+      errorMessage = 'Validation error: Please check all required fields.';
     }
     
     res.status(500).json({ message: errorMessage });
@@ -911,6 +900,70 @@ const updateBilling = async (req, res) => {
   }
 };
 
+// @desc    Send billing payment reminder email (admin-triggered, only after 24h)
+// @route   POST /api/admin/billings/:id/remind
+// @access  Private/Admin
+const sendBillingReminderEmail = async (req, res) => {
+  try {
+    const bill = await Billing.findById(req.params.id).populate({
+      path: 'patientId',
+      populate: { path: 'userId', select: 'firstName lastName email' }
+    });
+
+    if (!bill) return res.status(404).json({ message: 'Billing not found' });
+
+    const remaining = Math.max(0, Number(bill.remainingAmount ?? (bill.totalAmount || 0) - (bill.paidAmount || 0)));
+    if (bill.paymentStatus === 'paid' || bill.paymentStatus === 'cancelled' || remaining === 0) {
+      return res.status(400).json({ message: 'This bill is already paid/cancelled' });
+    }
+
+    const now = new Date();
+    const createdAt = bill.createdAt ? new Date(bill.createdAt) : null;
+    const lastSentAt = bill.lastNotificationSentAt ? new Date(bill.lastNotificationSentAt) : null;
+    const oneDayMs = 24 * 60 * 60 * 1000;
+
+    if (createdAt && (now.getTime() - createdAt.getTime()) < oneDayMs) {
+      return res.status(400).json({ message: 'Reminder can be sent only after 24 hours from bill creation' });
+    }
+
+    if (lastSentAt && (now.getTime() - lastSentAt.getTime()) < oneDayMs) {
+      return res.status(400).json({ message: 'A reminder was already sent in the last 24 hours' });
+    }
+
+    const patientUser = bill.patientId?.userId;
+    const to = patientUser?.email;
+    if (!to) return res.status(400).json({ message: 'Patient email not found for this bill' });
+
+    const patientName = `${patientUser?.firstName || ''} ${patientUser?.lastName || ''}`.trim() || 'Patient';
+    const billRef = bill.billId || `BILL-${String(bill._id).slice(-6).toUpperCase()}`;
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+    const billingUrl = `${frontendUrl}/patient/billing`;
+
+    const subject = `Payment reminder: consultation fee pending (${billRef})`;
+    const text = [
+      `Hello ${patientName},`,
+      '',
+      `Your consultation fee payment is pending for more than 24 hours.`,
+      `Bill: ${billRef}`,
+      `Amount due: INR ${remaining.toFixed(2)}`,
+      '',
+      `Please login and complete payment: ${billingUrl}`,
+      '',
+      'Thank you,',
+      'Smart Healthcare System'
+    ].join('\n');
+
+    const emailResult = await sendEmail({ to, subject, text });
+
+    bill.lastNotificationSentAt = now;
+    await bill.save();
+
+    res.json({ message: 'Payment reminder email sent', bill, email: emailResult });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
 // ============= REPORTS =============
 
 // @desc    Generate reports
@@ -920,7 +973,11 @@ const generateReports = async (req, res) => {
   try {
     const { type, startDate, endDate } = req.query;
     const now = new Date();
-    const reportType = (type || 'monthly').toLowerCase();
+
+    const todayStart = new Date(now);
+    todayStart.setHours(0, 0, 0, 0);
+    const todayEnd = new Date(now);
+    todayEnd.setHours(23, 59, 59, 999);
 
     const reportStart = startDate
       ? new Date(startDate)
@@ -933,160 +990,114 @@ const generateReports = async (req, res) => {
       reportEnd.setHours(23, 59, 59, 999);
     }
 
-    if (Number.isNaN(reportStart.getTime()) || Number.isNaN(reportEnd.getTime())) {
-      return res.status(400).json({ message: 'Invalid startDate or endDate' });
-    }
-
     const appointmentMatch = { appointmentDate: { $gte: reportStart, $lte: reportEnd } };
-    const prescriptionMatch = { createdAt: { $gte: reportStart, $lte: reportEnd } };
-    const patientMatch = { createdAt: { $gte: reportStart, $lte: reportEnd } };
+    const dateMatch = { createdAt: { $gte: reportStart, $lte: reportEnd } };
 
     const [
       totalAppointments,
       completedAppointments,
       pendingAppointments,
       cancelledAppointments,
-      totalPrescriptionsIssued,
+      todayAppointmentsCount,
+      totalPrescriptions,
       totalPatientsInSystem,
-      newPatientsInRange,
-      totalDoctorsInSystem
+      totalDoctorsInSystem,
+      pendingBillsCount,
+      billingStats,
+      recentAppointments
     ] = await Promise.all([
       Appointment.countDocuments(appointmentMatch),
       Appointment.countDocuments({ ...appointmentMatch, status: { $in: ['reviewed', 'completed'] } }),
       Appointment.countDocuments({ ...appointmentMatch, status: 'pending' }),
       Appointment.countDocuments({ ...appointmentMatch, status: 'cancelled' }),
-      Prescription.countDocuments(prescriptionMatch),
+      Appointment.countDocuments({ appointmentDate: { $gte: todayStart, $lte: todayEnd } }),
+      Prescription.countDocuments(dateMatch),
       Patient.countDocuments(),
-      Patient.countDocuments(patientMatch),
-      Doctor.countDocuments()
-    ]);
-
-    const doctorPerformanceRaw = await Appointment.aggregate([
-      { $match: appointmentMatch },
-      {
-        $group: {
-          _id: '$doctorId',
-          totalAppointments: { $sum: 1 },
-          completedAppointments: {
-            $sum: {
-              $cond: [{ $in: ['$status', ['reviewed', 'completed']] }, 1, 0]
-            }
-          },
-          pendingAppointments: {
-            $sum: {
-              $cond: [{ $eq: ['$status', 'pending'] }, 1, 0]
-            }
-          },
-          patientIds: { $addToSet: '$patientId' }
-        }
-      },
-      {
-        $project: {
-          _id: 1,
-          totalAppointments: 1,
-          completedAppointments: 1,
-          pendingAppointments: 1,
-          patientCount: { $size: '$patientIds' }
-        }
-      },
-      { $sort: { totalAppointments: -1 } }
-    ]);
-
-    const doctorIds = doctorPerformanceRaw
-      .map((item) => item._id)
-      .filter(Boolean);
-
-    const doctors = await Doctor.find({ _id: { $in: doctorIds } })
-      .populate('userId', 'firstName lastName')
-      .select('specialization userId')
-      .lean();
-
-    const doctorMap = new Map(doctors.map((doc) => [String(doc._id), doc]));
-    const doctorPerformance = doctorPerformanceRaw.map((item) => {
-      const doc = doctorMap.get(String(item._id));
-      const doctorName = doc?.userId
-        ? `${doc.userId.firstName || ''} ${doc.userId.lastName || ''}`.trim()
-        : 'Unknown Doctor';
-
-      return {
-        doctorId: item._id,
-        doctorName,
-        specialization: doc?.specialization || 'N/A',
-        totalAppointments: item.totalAppointments,
-        completedAppointments: item.completedAppointments,
-        pendingAppointments: item.pendingAppointments,
-        patientCount: item.patientCount
-      };
-    });
-
-    const mostActiveDoctor = doctorPerformance[0] || null;
-
-    const result = {
-      type: reportType,
-      period: {
-        startDate: reportStart,
-        endDate: reportEnd
-      },
-      summary: {
-        totalAppointments,
-        completedAppointments,
-        pendingAppointments,
-        cancelledAppointments,
-        totalPrescriptionsIssued,
-        totalPatients: totalPatientsInSystem,
-        totalDoctors: totalDoctorsInSystem,
-        newPatientsInRange,
-        mostActiveDoctor
-      },
-      doctorPerformance
-    };
-
-    if (reportType === 'appointments') {
-      const appointmentsByStatus = await Appointment.aggregate([
-        { $match: appointmentMatch },
-        { $group: { _id: '$status', count: { $sum: 1 } } }
-      ]);
-      result.appointmentsByStatus = appointmentsByStatus;
-    }
-
-    if (reportType === 'revenue' || reportType === 'financial') {
-      const billingSummary = await Billing.aggregate([
+      Doctor.countDocuments(),
+      Billing.countDocuments({ paymentStatus: 'pending' }),
+      Billing.aggregate([
         { $match: { createdAt: { $gte: reportStart, $lte: reportEnd } } },
         {
           $group: {
             _id: null,
             totalBilled: { $sum: '$totalAmount' },
-            totalPaid: { $sum: '$paidAmount' },
-            totalOutstanding: { $sum: '$remainingAmount' },
-            overdueAmount: {
-              $sum: {
-                $cond: [{ $eq: ['$paymentStatus', 'overdue'] }, '$remainingAmount', 0]
-              }
-            },
-            pendingBills: {
-              $sum: { $cond: [{ $eq: ['$paymentStatus', 'pending'] }, 1, 0] }
-            }
+            totalPaid: { $sum: '$paidAmount' }
           }
         }
-      ]);
+      ]),
+      Appointment.find(appointmentMatch)
+        .sort({ appointmentDate: -1 })
+        .limit(5)
+        .populate({
+          path: 'patientId',
+          populate: { path: 'userId', select: 'firstName lastName' }
+        })
+        .populate({
+          path: 'doctorId',
+          populate: { path: 'userId', select: 'firstName lastName' }
+        })
+    ]);
 
-      result.financial = billingSummary[0] || {
-        totalBilled: 0,
-        totalPaid: 0,
-        totalOutstanding: 0,
-        overdueAmount: 0,
-        pendingBills: 0
-      };
+    const formattedRecent = recentAppointments.map(apt => ({
+      appointmentDate: apt.appointmentDate,
+      status: apt.status,
+      patientId: {
+        firstName: apt.patientId?.userId?.firstName || 'Unknown',
+        lastName: apt.patientId?.userId?.lastName || 'Patient'
+      },
+      doctorId: {
+        firstName: apt.doctorId?.userId?.firstName || 'Unknown',
+        lastName: apt.doctorId?.userId?.lastName || 'Doctor'
+      }
+    }));
 
-      result.financial.collectionRate = result.financial.totalBilled > 0
-        ? Number(((result.financial.totalPaid / result.financial.totalBilled) * 100).toFixed(2))
-        : 0;
-      result.financial.averageRevenuePerAppointment = completedAppointments > 0
-        ? Number((result.financial.totalPaid / completedAppointments).toFixed(2))
-        : 0;
-    }
+    const deptStatsRaw = await Appointment.aggregate([
+      { $match: appointmentMatch },
+      {
+        $lookup: {
+          from: 'doctors',
+          localField: 'doctorId',
+          foreignField: '_id',
+          as: 'doctor'
+        }
+      },
+      { $unwind: '$doctor' },
+      {
+        $group: {
+          _id: '$doctor.specialization',
+          count: { $sum: 1 }
+        }
+      }
+    ]);
 
-    res.json(result);
+    const departmentStats = {};
+    deptStatsRaw.forEach(item => {
+      departmentStats[item._id || 'General'] = item.count;
+    });
+
+    const revenue = billingStats[0] || { totalBilled: 0, totalPaid: 0 };
+
+    res.json({
+      totalPatients: totalPatientsInSystem,
+      totalDoctors: totalDoctorsInSystem,
+      totalAppointments,
+      todayAppointments: todayAppointmentsCount,
+      pendingBills: pendingBillsCount,
+      totalRevenue: revenue.totalPaid,
+      totalBilled: revenue.totalBilled,
+      totalPaid: revenue.totalPaid,
+      recentAppointments: formattedRecent,
+      departmentStats,
+      summary: {
+        totalAppointments,
+        completedAppointments,
+        pendingAppointments,
+        cancelledAppointments,
+        totalPrescriptionsIssued: totalPrescriptions,
+        totalPatients: totalPatientsInSystem,
+        totalDoctors: totalDoctorsInSystem
+      }
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -1238,6 +1249,7 @@ module.exports = {
   getBillingInsights,
   createBilling,
   updateBilling,
+  sendBillingReminderEmail,
   generateReports,
   checkEmailExists
 };

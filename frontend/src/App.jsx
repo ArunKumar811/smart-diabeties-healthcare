@@ -13,6 +13,9 @@ import Register from './components/Auth/Register';
 
 // Home Page
 import Home from './pages/Home';
+import Unauthorized from './pages/Common/Unauthorized';
+import OAuthCallback from './pages/Common/OAuthCallback';
+import PharmacyVerify from './pages/Common/PharmacyVerify';
 
 // Admin Pages
 import AdminDashboard from './pages/Admin/AdminDashboard';
@@ -38,18 +41,19 @@ import DoctorNotifications from './pages/Doctor/DoctorNotifications';
 import LabTestReview from './pages/Doctor/LabTestReview';
 import PrescriptionManagement from './pages/Doctor/PrescriptionManagement';
 import DoctorReviewQueue from './pages/Doctor/DoctorReviewQueue';
+import BillingDashboard from './pages/Doctor/BillingDashboard';
 
 // Patient Pages
 import PatientRegister from './pages/Patient/PatientRegister';
 import PatientLogin from './pages/Patient/PatientLogin';
 import PatientDashboard from './pages/Patient/PatientDashboard';
-import BookAppointment from './pages/Patient/BookAppointment';
+import BookAppointment from './pages/Patient/BookAppointment.jsx';
 import AppointmentHistory from './pages/Patient/AppointmentHistory';
 import MedicalHistory from './pages/Patient/MedicalHistory';
 import HealthDataEntry from './pages/Patient/HealthDataEntry';
-import PatientPrescriptions from './pages/Patient/PatientPrescriptions';
 import PatientBilling from './pages/Patient/PatientBilling';
 import PatientProfile from './pages/Patient/PatientProfile';
+import PatientPrescriptions from './pages/Patient/PatientPrescriptions';
 
 import './App.css';
 
@@ -63,10 +67,12 @@ function App() {
           {/* Public Routes - No Navbar/Sidebar */}
           <Route path="/" element={<Home />} />
           <Route path="/login" element={<Login />} />
+          <Route path="/oauth/callback" element={<OAuthCallback />} />
           <Route path="/register" element={<Register />} />
           <Route path="/patient/register" element={<PatientRegister />} />
           <Route path="/patient/login" element={<PatientLogin />} />
           <Route path="/doctor/login" element={<DoctorLogin />} />
+          <Route path="/verify-prescription" element={<PharmacyVerify />} />
 
           {/* All Other Routes with Navbar/Sidebar Layout */}
           <Route
@@ -74,9 +80,9 @@ function App() {
             element={
               <div className="min-h-screen flex flex-col bg-gray-900 md:bg-gradient-to-br md:from-gray-900 md:to-blue-900 lg:to-blue-800">
                 <Navbar onMenuClick={() => setSidebarOpen(!sidebarOpen)} />
-                <div className="flex flex-1 overflow-hidden">
+                <div className="relative flex flex-1 overflow-hidden">
                   <Sidebar isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} />
-                  <main className="flex-1 overflow-y-auto bg-gray-50 md:bg-gradient-to-br md:from-gray-100 md:to-blue-50 lg:to-green-50">
+                  <main className="flex-1 min-h-0 overflow-y-auto md:ml-80 bg-gray-50 md:bg-gradient-to-br md:from-gray-100 md:to-blue-50 lg:to-green-50">
                     <div className="p-4 md:p-6 lg:p-8 min-h-full">
                       <Routes>
                         {/* Admin Routes */}
@@ -163,18 +169,18 @@ function App() {
                           }
                         />
                         <Route
-                          path="/doctor/appointments"
+                          path="/doctor/billing"
                           element={
                             <ProtectedRoute allowedRoles={['doctor']}>
-                              <DoctorAppointments />
+                              <BillingDashboard />
                             </ProtectedRoute>
                           }
                         />
                         <Route
-                          path="/doctor/review-queue"
+                          path="/doctor/appointments"
                           element={
                             <ProtectedRoute allowedRoles={['doctor']}>
-                              <DoctorReviewQueue />
+                              <DoctorAppointments />
                             </ProtectedRoute>
                           }
                         />
@@ -266,6 +272,18 @@ function App() {
                             </ProtectedRoute>
                           }
                         />
+                        <Route
+                          path="/doctor/review-queue"
+                          element={
+                            <ProtectedRoute allowedRoles={['doctor']}>
+                              <DoctorReviewQueue />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/unauthorized"
+                          element={<Unauthorized />}
+                        />
 
                         {/* Patient Routes */}
                         <Route
@@ -301,18 +319,18 @@ function App() {
                           }
                         />
                         <Route
-                          path="/patient/health-data"
-                          element={
-                            <ProtectedRoute allowedRoles={['patient']}>
-                              <HealthDataEntry />
-                            </ProtectedRoute>
-                          }
-                        />
-                        <Route
                           path="/patient/prescriptions"
                           element={
                             <ProtectedRoute allowedRoles={['patient']}>
                               <PatientPrescriptions />
+                            </ProtectedRoute>
+                          }
+                        />
+                        <Route
+                          path="/patient/health-data"
+                          element={
+                            <ProtectedRoute allowedRoles={['patient']}>
+                              <HealthDataEntry />
                             </ProtectedRoute>
                           }
                         />
@@ -333,7 +351,7 @@ function App() {
                           }
                         />
 
-                  {/* Default Route */}
+                        {/* Default Route */}
                         <Route path="*" element={<Navigate to="/patient/dashboard" replace />} />
                       </Routes>
                     </div>

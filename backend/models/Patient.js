@@ -75,7 +75,15 @@ const patientSchema = new mongoose.Schema({
       enum: ['Male', 'Female', 'Other']
     },
     remarks: String,
-    imageUrl: String
+    imageUrl: String,
+    status: {
+      type: String,
+      default: 'Pending Review'
+    },
+    reviewedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Doctor'
+    }
   }]
   ,
   // References to related historical records for quick access
@@ -143,19 +151,19 @@ const patientSchema = new mongoose.Schema({
 });
 
 // Generate unique patient ID before saving
-patientSchema.pre('save', async function() {
+patientSchema.pre('save', async function () {
   try {
     // Only generate if patientId is not set
     if (!this.patientId) {
       const Patient = this.constructor;
-      
+
       // Find the highest patient number from existing patientIds
       const lastPatient = await Patient.findOne()
         .sort({ createdAt: -1 })
         .lean();
-      
+
       let nextNumber = 1;
-      
+
       if (lastPatient && lastPatient.patientId) {
         // Extract the number from patientId (e.g., "PAT000002" -> 2)
         const match = lastPatient.patientId.match(/PAT(\d+)/);
@@ -167,22 +175,22 @@ patientSchema.pre('save', async function() {
         const count = await Patient.countDocuments();
         nextNumber = count + 1;
       }
-      
+
       // Ensure uniqueness - check if this patientId already exists
       let patientId = `PAT${String(nextNumber).padStart(6, '0')}`;
       let attempts = 0;
       const maxAttempts = 10;
-      
+
       while (await Patient.exists({ patientId }) && attempts < maxAttempts) {
         nextNumber++;
         patientId = `PAT${String(nextNumber).padStart(6, '0')}`;
         attempts++;
       }
-      
+
       if (attempts >= maxAttempts) {
         throw new Error('Unable to generate unique patientId after multiple attempts');
       }
-      
+
       this.patientId = patientId;
       console.log(`Generated unique patientId: ${this.patientId} for patient number ${nextNumber}`);
     }

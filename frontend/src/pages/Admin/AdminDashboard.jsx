@@ -1,13 +1,10 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
-import { AuthContext } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
-import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 
 const AdminDashboard = () => {
   const navigate = useNavigate();
-  const { logout } = useContext(AuthContext);
 
   const [stats, setStats] = useState({
     totalPatients: 0,
@@ -41,15 +38,6 @@ const AdminDashboard = () => {
     }
   };
 
-  const handleLogout = async () => {
-    try {
-      await logout();
-      navigate('/login');
-    } catch (error) {
-      toast.error('Logout failed');
-    }
-  };
-
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-screen">
@@ -66,12 +54,6 @@ const AdminDashboard = () => {
           <h1 className="text-3xl font-bold text-gray-900 mb-2">🏥 Admin Dashboard</h1>
           <p className="text-gray-600">Smart Healthcare Management System</p>
         </div>
-        <button
-          onClick={handleLogout}
-          className="px-6 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-semibold transition flex items-center gap-2"
-        >
-          🚪 Logout
-        </button>
       </div>
 
       {/* Critical Alerts Section */}
@@ -262,58 +244,6 @@ const AdminDashboard = () => {
         </div>
       </div>
 
-      {/* Analytics Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Revenue Chart */}
-        <div className="bg-white rounded-lg shadow-md p-6">
-          <h3 className="text-lg font-bold text-gray-900 mb-4">📈 Revenue Overview (Last 6 Months)</h3>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={[
-                { name: 'Jan', revenue: 4000 },
-                { name: 'Feb', revenue: 3000 },
-                { name: 'Mar', revenue: 5000 },
-                { name: 'Apr', revenue: 4500 },
-                { name: 'May', revenue: 6000 },
-                { name: 'Jun', statsRevenue: stats?.totalRevenue || 5500 },
-              ]}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="name" />
-                <YAxis />
-                <Tooltip formatter={(value) => `$${value}`} />
-                <Legend />
-                <Line type="monotone" dataKey="revenue" stroke="#0ea5e9" strokeWidth={3} dot={{ r: 4 }} activeDot={{ r: 8 }} />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        {/* Appointments Chart */}
-        <div className="bg-white rounded-lg shadow-md p-6">
-          <h3 className="text-lg font-bold text-gray-900 mb-4">📊 Weekly Appointments</h3>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={[
-                { name: 'Mon', appointments: 12 },
-                { name: 'Tue', appointments: 19 },
-                { name: 'Wed', appointments: 15 },
-                { name: 'Thu', appointments: 22 },
-                { name: 'Fri', appointments: 28 },
-                { name: 'Sat', appointments: 10 },
-                { name: 'Sun', appointments: 5 },
-              ]}>
-                <CartesianGrid strokeDasharray="3 3" />
-                <XAxis dataKey="name" />
-                <YAxis />
-                <Tooltip />
-                <Legend />
-                <Bar dataKey="appointments" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      </div>
-
       {/* Recent Appointments Table */}
       <div className="bg-white rounded-lg shadow-md">
         <div className="px-6 py-4 border-b border-gray-200 bg-gray-50">
@@ -348,17 +278,15 @@ const AdminDashboard = () => {
                       {new Date(appointment.appointmentDate).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     </td>
                     <td className="px-6 py-4 text-sm">
-                      <span className={`inline-flex px-3 py-1 text-xs font-bold rounded-full ${appointment.status === 'pending'
-                        ? 'bg-yellow-100 text-yellow-800'
-                        : appointment.status === 'reviewed'
-                          ? 'bg-purple-100 text-purple-800'
-                          : appointment.status === 'completed'
-                            ? 'bg-blue-100 text-blue-800'
-                            : appointment.status === 'cancelled'
-                              ? 'bg-red-100 text-red-800'
-                              : 'bg-gray-100 text-gray-800'
+                      <span className={`inline-flex px-3 py-1 text-xs font-bold rounded-full ${appointment.status === 'confirmed'
+                          ? 'bg-green-100 text-green-800'
+                          : appointment.status === 'pending'
+                            ? 'bg-yellow-100 text-yellow-800'
+                            : appointment.status === 'completed' || appointment.status === 'reviewed'
+                              ? 'bg-blue-100 text-blue-800'
+                              : 'bg-red-100 text-red-800'
                         }`}>
-                        {appointment.status}
+                        {appointment.status === 'completed' || appointment.status === 'reviewed' ? 'completed' : appointment.status}
                       </span>
                     </td>
                   </tr>

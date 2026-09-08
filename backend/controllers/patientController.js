@@ -7,6 +7,63 @@ const User = require('../models/User');
 const Billing = require('../models/Billing');
 const PDFDocument = require('pdfkit');
 const { generatePrescriptionPdfBuffer } = require('../utils/prescriptionPdf');
+const {
+  createRazorpayOrder,
+  verifyRazorpaySignature,
+  getRazorpayKeyId
+} = require('../services/razorpayService');
+const { generateBillingPdfBuffer } = require('../utils/billingPdf');
+
+const parseTimeToMinutes = (timeText) => {
+  if (!timeText || typeof timeText !== 'string') return null;
+  const text = timeText.trim();
+
+  const ampmMatch = text.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (ampmMatch) {
+    let hour = Number(ampmMatch[1]);
+    const minute = Number(ampmMatch[2]);
+    const ampm = ampmMatch[3].toUpperCase();
+    if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 1 || hour > 12 || minute < 0 || minute > 59) {
+      return null;
+    }
+    if (ampm === 'AM') {
+      if (hour === 12) hour = 0;
+    } else if (hour !== 12) {
+      hour += 12;
+    }
+    return (hour * 60) + minute;
+  }
+
+  const hhmmMatch = text.match(/^(\d{1,2}):(\d{2})$/);
+  if (hhmmMatch) {
+    const hour = Number(hhmmMatch[1]);
+    const minute = Number(hhmmMatch[2]);
+    if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+      return null;
+    }
+    return (hour * 60) + minute;
+  }
+
+  return null;
+};
+
+const parseLocalDate = (dateText) => {
+  if (!dateText || typeof dateText !== 'string') return null;
+  const match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(dateText.trim());
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+    return null;
+  }
+
+  date.setHours(0, 0, 0, 0);
+  return date;
+};
 
 // ================= DASHBOARD & QUEUE =================
 exports.getDashboard = async (req, res) => {
@@ -160,13 +217,15 @@ exports.createMedicalRecord = async (req, res) => {
 
       const hasSugar = Object.values(tests).some(obj => Object.keys(obj).length > 0);
       if (hasSugar) {
+        const readingAge = parseNumber(age);
+        const readingGender = gender || undefined;
         await Patient.findByIdAndUpdate(patient._id, {
           $push: {
             labReports: {
               reportId: record._id.toString(),
               patientName: patient.name,
-              patientAge: patient.age,
-              patientGender: patient.gender,
+              patientAge: readingAge ?? patient.age,
+              patientGender: readingGender ?? patient.gender,
               patientIdText: patient.patientId,
               doctorName: 'Self-reported by patient',
               labName: 'Patient Submitted',
@@ -437,18 +496,14 @@ exports.checkDoctorAvailability = async (req, res) => {
       return res.status(400).json({ message: 'date query parameter is required' });
     }
 
-    const selectedDate = new Date(date);
-    if (Number.isNaN(selectedDate.getTime())) {
+    const dayStart = parseLocalDate(date);
+    if (!dayStart) {
       return res.status(400).json({ message: 'Invalid date format. Use YYYY-MM-DD' });
     }
 
     const doctor = await Doctor.findById(id);
     if (!doctor) return res.status(404).json({ message: 'Doctor not found' });
 
-    // Parse as local date to prevent timezone shift from ISO
-    const [year, month, day] = date.split('-');
-    const dayStart = new Date(year, month - 1, day);
-    dayStart.setHours(0, 0, 0, 0);
     const dayEnd = new Date(dayStart);
     dayEnd.setDate(dayEnd.getDate() + 1);
 
@@ -459,6 +514,21 @@ exports.checkDoctorAvailability = async (req, res) => {
       (slot) => slot.day && slot.day.toLowerCase() === selectedDayName.toLowerCase()
     );
     const isDoctorAvailableThatDay = Boolean(scheduleForDay && scheduleForDay.isAvailable);
+
+    const isSameLocalDay = (a, b) =>
+      a.getFullYear() === b.getFullYear()
+      && a.getMonth() === b.getMonth()
+      && a.getDate() === b.getDate();
+
+    const now = new Date();
+    const endMinutes = parseTimeToMinutes(scheduleForDay?.endTime);
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const bookingClosedForDay = Boolean(
+      isDoctorAvailableThatDay
+      && isSameLocalDay(dayStart, now)
+      && endMinutes !== null
+      && nowMinutes >= endMinutes
+    );
 
     const maxSlots = Math.min(doctor.slotsPerDay || 10, 10);
     const appointments = await Appointment.find({
@@ -479,8 +549,9 @@ exports.checkDoctorAvailability = async (req, res) => {
 
     res.json({
       date,
-      available: isDoctorAvailableThatDay && remainingSlots > 0,
+      available: isDoctorAvailableThatDay && !bookingClosedForDay && remainingSlots > 0,
       isDoctorAvailableThatDay,
+      bookingClosedForDay,
       maxSlots,
       bookedCount: appointments.length,
       remainingSlots,
@@ -505,15 +576,17 @@ exports.bookAppointment = async (req, res) => {
       return res.status(400).json({ message: 'doctorId, appointmentDate, timeSlot, and reason are required' });
     }
 
+    const dayStart = parseLocalDate(appointmentDate);
+    if (!dayStart) {
+      return res.status(400).json({ message: 'Invalid appointmentDate format. Use YYYY-MM-DD' });
+    }
+
     // enforce daily slots limit (doctor.slotsPerDay)
     const doctor = await Doctor.findById(doctorId);
     if (!doctor) {
       return res.status(404).json({ message: 'Doctor not found' });
     }
 
-    const [year, month, day] = appointmentDate.split('-');
-    const dayStart = new Date(year, month - 1, day);
-    dayStart.setHours(0, 0, 0, 0);
     const dayEnd = new Date(dayStart);
     dayEnd.setDate(dayEnd.getDate() + 1);
     const todayStart = new Date();
@@ -535,6 +608,45 @@ exports.bookAppointment = async (req, res) => {
     );
     if (!scheduleForDay || !scheduleForDay.isAvailable) {
       return res.status(400).json({ message: `Doctor is not available on ${selectedDayName} (Date parsed as: ${dayStart.toLocaleDateString()})` });
+    }
+
+    const isSameLocalDay = (a, b) =>
+      a.getFullYear() === b.getFullYear()
+      && a.getMonth() === b.getMonth()
+      && a.getDate() === b.getDate();
+
+    const now = new Date();
+    const scheduleStartMinutes = parseTimeToMinutes(scheduleForDay.startTime);
+    const scheduleEndMinutes = parseTimeToMinutes(scheduleForDay.endTime);
+    const requestedStartMinutes = parseTimeToMinutes(timeSlot.startTime);
+    const requestedEndMinutes = parseTimeToMinutes(timeSlot.endTime);
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const bookingClosedForDay = Boolean(
+      isSameLocalDay(dayStart, now)
+      && scheduleEndMinutes !== null
+      && nowMinutes >= scheduleEndMinutes
+    );
+
+    if (bookingClosedForDay) {
+      return res.status(400).json({
+        message: `Booking is closed for today because the doctor's schedule ended at ${scheduleForDay.endTime}`
+      });
+    }
+
+    if (
+      scheduleStartMinutes === null
+      || scheduleEndMinutes === null
+      || requestedStartMinutes === null
+      || requestedEndMinutes === null
+      || requestedEndMinutes <= requestedStartMinutes
+    ) {
+      return res.status(400).json({ message: 'Invalid doctor schedule or selected time slot' });
+    }
+
+    if (requestedStartMinutes < scheduleStartMinutes || requestedEndMinutes > scheduleEndMinutes) {
+      return res.status(400).json({
+        message: `Selected slot must be within doctor schedule (${scheduleForDay.startTime} - ${scheduleForDay.endTime})`
+      });
     }
 
     const maxSlots = Math.min(doctor.slotsPerDay || 10, 10);
@@ -567,8 +679,6 @@ exports.bookAppointment = async (req, res) => {
 
     // Use the local dayStart parsed previously to store Date object securely
     const appointmentDBDate = new Date(dayStart);
-    // add proper timezone offset to ensure the db stores exactly 00:00 local time
-    appointmentDBDate.setMinutes(appointmentDBDate.getMinutes() - appointmentDBDate.getTimezoneOffset());
 
     const appointment = await Appointment.create({
       patientId: patient._id,
@@ -620,10 +730,71 @@ exports.cancelAppointment = async (req, res) => {
 exports.getMyMedicalRecords = async (req, res) => {
   try {
     const patient = await Patient.findOne({ userId: req.user._id });
-    const records = await MedicalRecord.find({ patientId: patient._id })
+
+    // Get MedicalRecord documents
+    const medicalRecords = await MedicalRecord.find({ patientId: patient._id })
       .populate({ path: 'doctorId', populate: { path: 'userId', select: 'firstName lastName' } })
       .sort({ visitDate: -1 });
-    res.json(records);
+
+    // Check if patient has any prescriptions from doctors (to determine if health data should be marked completed)
+    const hasDoctorPrescription = await Prescription.exists({
+      patientId: patient._id
+    });
+
+    // Include patient self-submitted health-data entries in patient history view
+    const healthDataEntries = Array.isArray(patient.healthData)
+      ? patient.healthData.map((entry) => ({
+        _id: entry._id,
+        patientId: patient._id,
+        doctorId: entry.reviewedBy || null,
+        visitDate: entry.testDate || entry.date,
+        createdAt: entry.date || entry.testDate || new Date(),
+        chiefComplaint: 'Patient-submitted glucose monitoring update',
+        status: entry.reviewedBy ? 'completed' : 'pending',
+        diagnosis: entry.reviewedBy ? 'Completed' : (entry.status || 'Pending Review'),
+        symptoms: [],
+        vitalSigns: {},
+        glucoseMonitoring: {
+          testDate: entry.testDate,
+          fastingPlasmaGlucose: entry.fastingPlasmaGlucose,
+          postprandialGlucose: entry.postprandialGlucose,
+          randomBloodGlucose: entry.randomBloodGlucose,
+          hba1c: entry.hba1c,
+          serumInsulin: entry.serumInsulin,
+          ogttResult: entry.ogttResult,
+          age: entry.age,
+          gender: entry.gender,
+          remarks: entry.remarks
+        },
+        imageUrl: entry.imageUrl,
+        notes: entry.remarks,
+        sourceType: 'patient_health_data'
+      }))
+      : [];
+
+    // Include legacy medical-history conditions saved directly on patient profile.
+    const legacyMedicalHistoryEntries = Array.isArray(patient.medicalHistory)
+      ? patient.medicalHistory.map((entry) => ({
+        _id: entry._id,
+        patientId: patient._id,
+        doctorId: null,
+        visitDate: entry.diagnosedDate,
+        createdAt: entry.diagnosedDate || patient.createdAt || new Date(),
+        chiefComplaint: 'Legacy patient medical history',
+        diagnosis: entry.condition || 'Medical history entry',
+        symptoms: [],
+        vitalSigns: {},
+        treatmentPlan: entry.status ? `Condition status: ${entry.status}` : '',
+        notes: entry.status ? `Legacy record status: ${entry.status}` : '',
+        sourceType: 'patient_legacy_history'
+      }))
+      : [];
+
+    // Merge all record types and sort by date
+    const allRecords = [...medicalRecords, ...healthDataEntries, ...legacyMedicalHistoryEntries]
+      .sort((a, b) => new Date(b.visitDate || b.createdAt || 0) - new Date(a.visitDate || a.createdAt || 0));
+
+    res.json({ medicalRecords: allRecords });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -635,6 +806,10 @@ exports.getMyPrescriptions = async (req, res) => {
     const patient = await Patient.findOne({ userId: req.user._id });
     const prescriptions = await Prescription.find({ patientId: patient._id })
       .populate({ path: 'doctorId', populate: { path: 'userId', select: 'firstName lastName' } })
+      .populate({
+        path: 'appointmentId',
+        select: 'appointmentId appointmentDate appointmentDay timeSlot reason status type symptoms'
+      })
       .sort({ createdAt: -1 });
     res.json(prescriptions);
   } catch (error) {
@@ -646,10 +821,156 @@ exports.getMyPrescriptions = async (req, res) => {
 exports.getMyBills = async (req, res) => {
   try {
     const patient = await Patient.findOne({ userId: req.user._id });
-    const bills = await Billing.find({ patientId: patient._id }).sort({ createdAt: -1 });
-    res.json(bills);
+    const bills = await Billing.find({ patientId: patient._id })
+      .populate({
+        path: 'appointmentId',
+        populate: {
+          path: 'doctorId',
+          populate: { path: 'userId', select: 'firstName lastName' }
+        }
+      })
+      .sort({ createdAt: -1 });
+
+    const normalizedBills = bills.map((bill) => {
+      const plain = bill.toObject();
+      return {
+        ...plain,
+        amount: plain.totalAmount
+      };
+    });
+
+    res.json(normalizedBills);
   } catch (error) {
     res.status(500).json({ message: error.message });
+  }
+};
+
+const getDueAmount = (bill) => {
+  const total = Number(bill.totalAmount || 0);
+  const paid = Number(bill.paidAmount || 0);
+  const remaining = bill.remainingAmount !== undefined && bill.remainingAmount !== null
+    ? Number(bill.remainingAmount)
+    : total - paid;
+
+  if (!Number.isFinite(remaining)) {
+    return Math.max(0, total - paid);
+  }
+  return Math.max(0, remaining);
+};
+
+exports.getRazorpayPublicKey = async (req, res) => {
+  try {
+    const keyId = getRazorpayKeyId();
+    if (!keyId) {
+      return res.status(500).json({ message: 'Razorpay key is not configured' });
+    }
+    return res.json({ keyId });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+exports.createBillRazorpayOrder = async (req, res) => {
+  try {
+    const { billId } = req.params;
+    const patient = await Patient.findOne({ userId: req.user._id });
+    if (!patient) return res.status(404).json({ message: 'Patient profile not found' });
+
+    const bill = await Billing.findOne({ _id: billId, patientId: patient._id });
+    if (!bill) return res.status(404).json({ message: 'Bill not found' });
+
+    if (bill.paymentStatus === 'paid' || bill.paymentStatus === 'cancelled') {
+      return res.status(400).json({ message: 'Bill is not payable' });
+    }
+
+    const amountDue = getDueAmount(bill);
+    if (amountDue <= 0) {
+      return res.status(400).json({ message: 'No due amount for this bill' });
+    }
+
+    const order = await createRazorpayOrder({
+      amountInRupees: amountDue,
+      receipt: `${bill.billId || bill._id}-${Date.now()}`,
+      notes: {
+        billId: String(bill._id),
+        patientId: String(patient._id)
+      }
+    });
+
+    bill.razorpayOrderId = order.id;
+    bill.razorpayOrderAmount = order.amount;
+    await bill.save();
+
+    return res.json({
+      keyId: getRazorpayKeyId(),
+      order,
+      bill: {
+        _id: bill._id,
+        billId: bill.billId,
+        amountDue,
+        totalAmount: bill.totalAmount,
+        paidAmount: bill.paidAmount
+      }
+    });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
+  }
+};
+
+exports.verifyBillRazorpayPayment = async (req, res) => {
+  try {
+    const { billId } = req.params;
+    const {
+      razorpay_order_id: orderId,
+      razorpay_payment_id: paymentId,
+      razorpay_signature: signature
+    } = req.body;
+
+    if (!orderId || !paymentId || !signature) {
+      return res.status(400).json({ message: 'Missing Razorpay payment details' });
+    }
+
+    const patient = await Patient.findOne({ userId: req.user._id });
+    if (!patient) return res.status(404).json({ message: 'Patient profile not found' });
+
+    const bill = await Billing.findOne({ _id: billId, patientId: patient._id });
+    if (!bill) return res.status(404).json({ message: 'Bill not found' });
+
+    if (bill.razorpayOrderId !== orderId) {
+      return res.status(400).json({ message: 'Invalid Razorpay order for this bill' });
+    }
+
+    const validSignature = verifyRazorpaySignature({
+      orderId,
+      paymentId,
+      signature
+    });
+    if (!validSignature) {
+      return res.status(400).json({ message: 'Razorpay signature verification failed' });
+    }
+
+    const totalAmount = Number(bill.totalAmount || 0);
+    const currentPaid = Number(bill.paidAmount || 0);
+    const paidNow = Math.max(0, Number(bill.razorpayOrderAmount || 0) / 100);
+    const updatedPaid = Math.min(totalAmount, currentPaid + paidNow);
+    const remaining = Math.max(0, totalAmount - updatedPaid);
+
+    bill.paidAmount = updatedPaid;
+    bill.remainingAmount = remaining;
+    bill.paymentStatus = remaining === 0 ? 'paid' : 'partial';
+    bill.paymentMethod = 'online';
+    bill.paymentDate = new Date();
+    bill.razorpayPaymentId = paymentId;
+    bill.razorpaySignature = signature;
+    bill.razorpayVerifiedAt = new Date();
+    await bill.save();
+
+    return res.json({
+      message: 'Payment verified successfully',
+      bill
+    });
+  } catch (error) {
+    return res.status(500).json({ message: error.message });
   }
 };
 
@@ -659,11 +980,44 @@ exports.addHealthData = async (req, res) => {
     const patient = await Patient.findOne({ userId: req.user._id });
     if (!patient) return res.status(404).json({ message: 'Patient profile not found' });
 
+    const numericRanges = {
+      fastingPlasmaGlucose: { min: 20, max: 600, label: 'Fasting Plasma Glucose' },
+      postprandialGlucose: { min: 20, max: 700, label: 'Postprandial Glucose' },
+      randomBloodGlucose: { min: 20, max: 700, label: 'Random Blood Glucose' },
+      hba1c: { min: 2, max: 20, label: 'HbA1c' },
+      serumInsulin: { min: 0.1, max: 500, label: 'Serum Insulin' },
+      ogttResult: { min: 20, max: 700, label: 'OGTT Result' },
+      age: { min: 0, max: 150, label: 'Age' }
+    };
+
     const parseOptionalNumber = (value) => {
       if (value === undefined || value === null || value === '') return undefined;
       const numeric = Number(value);
       return Number.isFinite(numeric) ? numeric : undefined;
     };
+
+    const validateNumericField = (field, rawValue) => {
+      if (rawValue === undefined || rawValue === null || rawValue === '') return null;
+      const numeric = parseOptionalNumber(rawValue);
+      if (numeric === undefined) {
+        return `${numericRanges[field]?.label || field} must be a valid number`;
+      }
+      const range = numericRanges[field];
+      if (range && (numeric < range.min || numeric > range.max)) {
+        return `${range.label} must be between ${range.min} and ${range.max}`;
+      }
+      return null;
+    };
+
+    const validationErrors = [];
+    Object.keys(numericRanges).forEach((field) => {
+      const error = validateNumericField(field, req.body[field]);
+      if (error) validationErrors.push(error);
+    });
+
+    if (validationErrors.length) {
+      return res.status(400).json({ message: validationErrors.join('; ') });
+    }
 
     const healthData = {
       date: new Date(),
@@ -692,19 +1046,37 @@ exports.getHealthData = async (req, res) => {
   try {
     const patient = await Patient.findOne({ userId: req.user._id });
     if (!patient) return res.status(404).json({ message: 'Patient profile not found' });
+
+    const numericRanges = {
+      fastingPlasmaGlucose: { min: 20, max: 600 },
+      postprandialGlucose: { min: 20, max: 700 },
+      randomBloodGlucose: { min: 20, max: 700 },
+      hba1c: { min: 2, max: 20 },
+      serumInsulin: { min: 0.1, max: 500 },
+      ogttResult: { min: 20, max: 700 },
+      age: { min: 0, max: 150 }
+    };
+
+    const sanitizeField = (field, value) => {
+      if (value === undefined || value === null) return undefined;
+      const range = numericRanges[field];
+      if (!range || !Number.isFinite(value)) return undefined;
+      return value >= range.min && value <= range.max ? value : undefined;
+    };
+
     const normalized = (patient.healthData || []).map((entry) => ({
       _id: entry._id,
       visitDate: entry.testDate || entry.date,
-      doctorId: null,
+      doctorId: entry.reviewedBy || null,
       imageUrl: entry.imageUrl || undefined,
       glucoseMonitoring: {
-        fastingPlasmaGlucose: entry.fastingPlasmaGlucose,
-        postprandialGlucose: entry.postprandialGlucose,
-        randomBloodGlucose: entry.randomBloodGlucose,
-        hba1c: entry.hba1c,
-        serumInsulin: entry.serumInsulin,
-        ogttResult: entry.ogttResult,
-        age: entry.age,
+        fastingPlasmaGlucose: sanitizeField('fastingPlasmaGlucose', entry.fastingPlasmaGlucose),
+        postprandialGlucose: sanitizeField('postprandialGlucose', entry.postprandialGlucose),
+        randomBloodGlucose: sanitizeField('randomBloodGlucose', entry.randomBloodGlucose),
+        hba1c: sanitizeField('hba1c', entry.hba1c),
+        serumInsulin: sanitizeField('serumInsulin', entry.serumInsulin),
+        ogttResult: sanitizeField('ogttResult', entry.ogttResult),
+        age: sanitizeField('age', entry.age),
         gender: entry.gender,
         remarks: entry.remarks
       }
@@ -829,6 +1201,111 @@ exports.exportPrescriptionsPDF = async (req, res) => {
 
     doc.end();
   } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Upload lab report (Patient)
+// @route   POST /api/patient/lab-reports/upload
+// @access  Private/Patient
+exports.uploadLabReport = async (req, res) => {
+  try {
+    const patient = await Patient.findOne({ userId: req.user._id });
+    if (!patient) return res.status(404).json({ message: 'Patient profile not found' });
+
+    const { fileName, fileUrl, fileType, testType, date } = req.body;
+
+    if (!fileUrl) {
+      return res.status(400).json({ message: 'File URL is required' });
+    }
+
+    const reportObj = {
+      reportId: `SELF-${Date.now()}`,
+      patientName: `${req.user.firstName} ${req.user.lastName}`,
+      patientIdText: patient.patientId,
+      doctorName: 'Self-Uploaded',
+      labName: 'Patient Upload',
+      reportDate: date ? new Date(date) : new Date(),
+      testType: testType || 'General Report',
+      documents: [{
+        fileName: fileName || 'Uploaded Report',
+        fileUrl,
+        fileType: fileType || 'application/pdf',
+        uploadDate: new Date()
+      }]
+    };
+
+    await Patient.findByIdAndUpdate(patient._id, {
+      $push: { labReports: reportObj }
+    });
+
+    res.status(201).json({ message: 'Report uploaded successfully', report: reportObj });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Delete prescription (Patient)
+// @route   DELETE /api/patient/prescriptions/:prescriptionId
+// @access  Private/Patient
+exports.deletePrescription = async (req, res) => {
+  try {
+    const patient = await Patient.findOne({ userId: req.user._id });
+    if (!patient) return res.status(404).json({ message: 'Patient profile not found' });
+
+    const prescription = await Prescription.findOneAndDelete({
+      _id: req.params.prescriptionId,
+      patientId: patient._id
+    });
+
+    if (!prescription) {
+      return res.status(404).json({ message: 'Prescription not found' });
+    }
+
+    // Also remove from patient's prescriptions array
+    await Patient.findByIdAndUpdate(patient._id, {
+      $pull: { prescriptions: req.params.prescriptionId }
+    });
+
+    res.json({ message: 'Prescription deleted successfully' });
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Download bill invoice (Patient)
+// @route   GET /api/patient/bills/:billId/invoice
+// @access  Private/Patient
+exports.downloadBillInvoice = async (req, res) => {
+  try {
+    const { billId } = req.params;
+    const { status: forcedStatus } = req.query;
+
+    console.log('Download invoice request:', { billId, forcedStatus, userId: req.user._id });
+
+    const patient = await Patient.findOne({ userId: req.user._id }).populate('userId', 'firstName lastName phone');
+    if (!patient) {
+      console.log('Patient not found for user:', req.user._id);
+      return res.status(404).json({ message: 'Patient profile not found' });
+    }
+
+    const bill = await Billing.findOne({ _id: billId, patientId: patient._id });
+    if (!bill) {
+      console.log('Bill not found:', { billId, patientId: patient._id });
+      return res.status(404).json({ message: 'Bill not found' });
+    }
+
+    console.log('Generating PDF for bill:', bill._id);
+    const pdfBuffer = await generateBillingPdfBuffer(bill, patient, forcedStatus);
+
+    const filename = `invoice-${bill.billId || bill._id}${forcedStatus ? '-' + forcedStatus : ''}.pdf`;
+    console.log('PDF generated successfully, filename:', filename);
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(pdfBuffer);
+  } catch (error) {
+    console.error('Invoice download error:', error);
     res.status(500).json({ message: error.message });
   }
 };

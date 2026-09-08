@@ -1,11 +1,9 @@
-import React, { useState, useEffect, useCallback, useContext } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
-import { AuthContext } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 
 const AppointmentManagement = () => {
-  const { logout } = useContext(AuthContext);
   const navigate = useNavigate();
   const [appointments, setAppointments] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -52,11 +50,6 @@ const AppointmentManagement = () => {
     }
   };
 
-  const handleLogout = () => {
-    logout();
-    navigate('/');
-  };
-
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-screen">
@@ -73,12 +66,6 @@ const AppointmentManagement = () => {
           <h1 className="text-2xl md:text-3xl font-bold text-gray-900 mb-2">📅 Appointment Management</h1>
           <p className="text-gray-600">Manage and track all appointments in the system</p>
         </div>
-        <button
-          onClick={handleLogout}
-          className="px-6 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-semibold transition flex items-center gap-2"
-        >
-          🚪 Logout
-        </button>
       </div>
 
       {/* Filters Section */}
@@ -95,8 +82,8 @@ const AppointmentManagement = () => {
               className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
             >
               <option value="">All Statuses</option>
-              <option value="pending">Pending</option>
-              <option value="completed">Completed</option>
+              <option value="scheduled">Scheduled</option>
+              <option value="confirmed">Confirmed</option>
               <option value="cancelled">Cancelled</option>
               <option value="no-show">No Show</option>
             </select>
@@ -193,10 +180,9 @@ const AppointmentManagement = () => {
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${
-                        appointment.status === 'completed' ? 'bg-green-100 text-green-800' :
-                        appointment.status === 'pending' ? 'bg-yellow-100 text-yellow-800' :
+                        appointment.status === 'confirmed' ? 'bg-blue-100 text-blue-800' :
+                        appointment.status === 'scheduled' ? 'bg-yellow-100 text-yellow-800' :
                         appointment.status === 'cancelled' ? 'bg-red-100 text-red-800' :
-                        appointment.status === 'no-show' ? 'bg-gray-200 text-gray-700' :
                         'bg-gray-100 text-gray-800'
                       }`}>
                         {appointment.status}
@@ -208,8 +194,8 @@ const AppointmentManagement = () => {
                         onChange={(e) => updateStatus(appointment._id, e.target.value)}
                         className="px-3 py-1 border border-gray-300 rounded-md focus:ring-2 focus:ring-purple-500 focus:border-purple-500 text-sm"
                       >
-                        <option value="pending">Pending</option>
-                        <option value="completed">Completed</option>
+                        <option value="scheduled">Scheduled</option>
+                        <option value="confirmed">Confirmed</option>
                         <option value="cancelled">Cancelled</option>
                         <option value="no-show">No Show</option>
                       </select>

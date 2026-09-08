@@ -2,6 +2,28 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
+import { Clock, Search, Calendar } from 'lucide-react';
+import {
+  getHighestGlucoseAlertLevel,
+  mapGlucoseAlertToDoctorPriority
+} from '../../utils/glucoseAlerts';
+
+const ALERT_META = {
+  high: {
+    label: 'High',
+    badgeClasses: 'bg-rose-100 text-rose-700 border border-rose-200'
+  },
+  medium: {
+    label: 'Medium',
+    badgeClasses: 'bg-amber-100 text-amber-700 border border-amber-200'
+  },
+  normal: {
+    label: 'Normal',
+    badgeClasses: 'bg-emerald-100 text-emerald-700 border border-emerald-200'
+  }
+};
+
+const getAlertMeta = (status) => ALERT_META[status] || ALERT_META.normal;
 
 const DoctorPrescription = () => {
   const { patientId } = useParams();
@@ -9,11 +31,12 @@ const DoctorPrescription = () => {
   const [patients, setPatients] = useState([]);
   const [groupedPatients, setGroupedPatients] = useState({});
   const [dates, setDates] = useState([]);
-  const [selectedDate, setSelectedDate] = useState(null);
   const [patient, setPatient] = useState(null);
   const [patientRecords, setPatientRecords] = useState([]);
+  const [patientRecordsByPatientId, setPatientRecordsByPatientId] = useState({});
   const [prescriptions, setPrescriptions] = useState([]);
-  const [medicines, setMedicines] = useState([{ name: '', dosage: '', duration: '', instructions: '' }]);
+  const [labReports, setLabReports] = useState([]);
+  const [medicines, setMedicines] = useState([{ name: '', dosage: '', frequency: '', duration: '', instructions: '' }]);
   const [submitting, setSubmitting] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [diagnosis, setDiagnosis] = useState('');
@@ -23,6 +46,122 @@ const DoctorPrescription = () => {
   const [doctorSealDataUrl, setDoctorSealDataUrl] = useState(null);
   const [patientImageDataUrl, setPatientImageDataUrl] = useState(null);
   const [expandedPatient, setExpandedPatient] = useState(null);
+
+  const parseDateValue = (value) => {
+    if (!value) return null;
+    if (value instanceof Date) {
+      return new Date(value.getFullYear(), value.getMonth(), value.getDate());
+    }
+    if (typeof value === 'string') {
+      // Prefer the date portion only so booking dates do not shift across time zones.
+      const dateMatch = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (dateMatch) {
+        const year = Number(dateMatch[1]);
+        const month = Number(dateMatch[2]);
+        const day = Number(dateMatch[3]);
+        if (!Number.isNaN(year) && !Number.isNaN(month) && !Number.isNaN(day)) {
+          return new Date(year, month - 1, day);
+        }
+      }
+
+      const d = new Date(value);
+      if (Number.isNaN(d.getTime())) return null;
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    }
+    if (typeof value === 'number') {
+      const d = new Date(value);
+      if (Number.isNaN(d.getTime())) return null;
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    }
+    return null;
+  };
+
+  const getLocalDateKey = (value) => {
+    const d = parseDateValue(value);
+    if (!d) return null;
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const parseDateKeyLocal = (dateKey) => {
+    if (typeof dateKey !== 'string') return null;
+    const [year, month, day] = dateKey.split('-').map(Number);
+    if (!year || !month || !day) return null;
+    const localDate = new Date(year, month - 1, day);
+    return Number.isNaN(localDate.getTime()) ? null : localDate;
+  };
+
+  const formatDateHeader = (dateKey) => {
+    const dateObj = parseDateKeyLocal(dateKey);
+    if (!dateObj) return dateKey;
+    const day = String(dateObj.getDate()).padStart(2, '0');
+    const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const year = String(dateObj.getFullYear()).slice(-2);
+    return `${day}.${month}.${year}`;
+  };
+
+  const getAppointmentDateTime = (appointmentDate, startTime) => {
+    const dateKey = getLocalDateKey(appointmentDate);
+    const base = parseDateKeyLocal(dateKey);
+    if (!base) return null;
+
+    if (typeof startTime === 'string') {
+      const [h, m] = startTime.split(':').map(Number);
+      if (Number.isInteger(h) && Number.isInteger(m)) {
+        base.setHours(h, m, 0, 0);
+      }
+    }
+
+    return base;
+  };
+
+  const formatSlotTime = (startTime) => {
+    if (!startTime || typeof startTime !== 'string') return 'Time not set';
+    const [h, m] = startTime.split(':').map(Number);
+    if (!Number.isInteger(h) || !Number.isInteger(m)) return startTime;
+    const d = new Date();
+    d.setHours(h, m, 0, 0);
+    return '';
+  };
+
+  const deriveAlertStatusFromRecords = (records) => {
+    if (!records || records.length === 0) {
+      return { status: 'normal', label: 'Normal', latest: null };
+    }
+
+    const latest = records[0];
+    const glucoseMonitoring = latest?.glucoseMonitoring || {};
+    const readingAge = glucoseMonitoring?.age ?? latest?.patientAge;
+    const glucoseLevel = getHighestGlucoseAlertLevel([
+      latest?.vitalSigns?.glucose,
+      glucoseMonitoring?.fastingPlasmaGlucose,
+      glucoseMonitoring?.postprandialGlucose,
+      glucoseMonitoring?.randomBloodGlucose,
+      glucoseMonitoring?.ogttResult
+    ], readingAge);
+
+    const status = mapGlucoseAlertToDoctorPriority(glucoseLevel);
+
+    return {
+      status,
+      label: status.charAt(0).toUpperCase() + status.slice(1),
+      latest: {
+        sugarLevel: latest?.vitalSigns?.glucose ?? glucoseMonitoring?.randomBloodGlucose,
+        bloodPressure: latest?.vitalSigns?.bloodPressure,
+        temperature: latest?.vitalSigns?.temperature,
+        symptoms: Array.isArray(latest?.symptoms) ? latest.symptoms.join(', ') : latest?.symptoms,
+        testDate: glucoseMonitoring?.testDate || latest?.visitDate || latest?.createdAt,
+        fastingPlasmaGlucose: glucoseMonitoring?.fastingPlasmaGlucose,
+        postprandialGlucose: glucoseMonitoring?.postprandialGlucose,
+        randomBloodGlucose: glucoseMonitoring?.randomBloodGlucose,
+        hba1c: glucoseMonitoring?.hba1c,
+        serumInsulin: glucoseMonitoring?.serumInsulin,
+        ogttResult: glucoseMonitoring?.ogttResult
+      }
+    };
+  };
 
   // helper to download pdf for pharmacy verification or doctor records
   const downloadPrescriptionPdf = async (prescriptionId) => {
@@ -70,19 +209,7 @@ const DoctorPrescription = () => {
 
   // ✅ Calculate countdown timer for each appointment
   const calculateCountdown = (appointmentDateTime) => {
-    if (!appointmentDateTime) return null;
-
-    const now = new Date();
-    const appointment = new Date(appointmentDateTime);
-    const diff = appointment - now;
-
-    if (diff <= 0) return null; // Appointment time has passed
-
-    const hours = Math.floor(diff / (1000 * 60 * 60));
-    const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-    const seconds = Math.floor((diff % (1000 * 60)) / 1000);
-
-    return `${hours}h ${minutes}m ${seconds}s`;
+    return null; // Time-based countdown no longer needed for restriction
   };
 
   // ✅ Update timer display every second
@@ -91,7 +218,8 @@ const DoctorPrescription = () => {
       const newTimers = {};
       patients.forEach(pat => {
         if (pat.appointmentDate) {
-          newTimers[pat._id] = calculateCountdown(pat.appointmentDate);
+          const appointmentDateTime = getAppointmentDateTime(pat.appointmentDate, pat.timeSlot?.startTime);
+          newTimers[pat._id] = calculateCountdown(appointmentDateTime);
         }
       });
       setAppointmentTimers(newTimers);
@@ -108,13 +236,18 @@ const DoctorPrescription = () => {
       const recordResponse = await api.get(`/doctor/patients/${patientId}/records`);
       setPatientRecords(recordResponse.data?.medicalRecords || []);
       setPrescriptions(recordResponse.data?.prescriptions || []);
+      setLabReports(recordResponse.data?.labReports || []);
 
-      // Fetch appointments for this patient to get the appointmentId for status update
+      // Fetch appointments for this patient to get the active appointment ID for status update
       try {
         const appointmentsResponse = await api.get('/doctor/appointments');
-        const patientAppointment = appointmentsResponse.data?.find(a =>
+        const patientAppointments = (appointmentsResponse.data || []).filter(a =>
           a && a.patientId?._id === patientId
         );
+        const patientAppointment = patientAppointments
+          .filter(a => ['pending', 'scheduled', 'in-progress'].includes(a.status))
+          .sort((a, b) => new Date(a.appointmentDate) - new Date(b.appointmentDate))[0]
+          || patientAppointments[0];
         if (patientAppointment) {
           setPatient(prev => ({
             ...prev,
@@ -133,58 +266,106 @@ const DoctorPrescription = () => {
 
   const fetchPatients = async () => {
     try {
-      // Build an operational window so doctors can see previous and upcoming records.
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const start = new Date(today);
-      start.setDate(start.getDate() - 14);
-      const end = new Date(today);
-      end.setDate(end.getDate() + 7);
-
-      const statusAllowList = new Set(['pending', 'reviewed', 'completed']);
-
+      // Include pending and not-yet-completed appointments
+      const statusAllowList = new Set(['pending', 'scheduled', 'in-progress', 'reviewed']);
+      
       const appointmentsResponse = await api.get('/doctor/appointments');
+      console.log('📋 Appointments Response:', appointmentsResponse.data);
+      
       let appointmentsList = (appointmentsResponse.data || []).filter(a => {
-        if (!a || !a.patientId || !statusAllowList.has(a.status)) return false;
-        const appointmentDate = new Date(a.appointmentDate);
-        return appointmentDate >= start && appointmentDate <= end;
+        if (!a) {
+          console.log('❌ Appointment is null/undefined');
+          return false;
+        }
+        if (!a.patientId) {
+          console.log('❌ Appointment missing patientId:', a._id);
+          return false;
+        }
+        if (!statusAllowList.has(a.status)) {
+          console.log(`⏭️ Skipping appointment ${a._id} with status: ${a.status}`);
+          return false;
+        }
+        return true;
       });
-      appointmentsList.sort((a, b) => new Date(b.appointmentDate) - new Date(a.appointmentDate));
+      
+      console.log(`✅ Found ${appointmentsList.length} valid appointments`);
+      
+      appointmentsList.sort((a, b) => {
+        const dateA = getLocalDateKey(a.appointmentDate);
+        const dateB = getLocalDateKey(b.appointmentDate);
+        if (dateA !== dateB) {
+          return dateB.localeCompare(dateA);
+        }
+        const parseTime = (timeStr) => {
+          if (!timeStr) return 0;
+          const [time, modifier] = timeStr.trim().split(' ');
+          if (!time) return 0;
+          let [hours, minutes] = time.split(':').map(Number);
+          if (modifier === 'PM' && hours !== 12) hours += 12;
+          if (modifier === 'AM' && hours === 12) hours = 0;
+          return hours * 60 + (minutes || 0);
+        };
+        return parseTime(a.timeSlot?.startTime) - parseTime(b.timeSlot?.startTime);
+      });
 
       // Group patients by appointment date (YYYY-MM-DD)
       const grouped = {};
       appointmentsList.forEach(appointment => {
-        if (!appointment.patientId) return;
-        const dateKey = new Date(appointment.appointmentDate).toISOString().slice(0, 10);
+        if (!appointment.patientId) {
+          console.log('⚠️ Skipping appointment with no patient data:', appointment._id);
+          return;
+        }
+        const dateKey = getLocalDateKey(appointment.appointmentDate);
+        if (!dateKey) {
+          console.log('⚠️ Could not parse date for appointment:', appointment.appointmentDate);
+          return;
+        }
         if (!grouped[dateKey]) grouped[dateKey] = [];
         grouped[dateKey].push({
           ...appointment.patientId,
           appointmentId: appointment._id,
           appointmentDate: appointment.appointmentDate,
+          timeSlot: appointment.timeSlot,
           reason: appointment.reason,
           appointmentStatus: appointment.status
         });
       });
 
       const sortedDates = Object.keys(grouped)
-        .sort((a, b) => new Date(b) - new Date(a));
+        .sort((a, b) => b.localeCompare(a));
+      console.log('📅 Grouped appointment dates:', sortedDates);
+      
       setGroupedPatients(grouped);
       setDates(sortedDates);
-      setSelectedDate(sortedDates[0] || null);
+      
       // keep a flat list for other logic
       const flat = [];
       sortedDates.forEach(d => grouped[d]?.forEach(p => flat.push(p)));
       setPatients(flat);
+      console.log(`👥 Total patients loaded: ${flat.length}`);
+
+      const uniquePatientIds = [...new Set(flat.map((p) => p?._id).filter(Boolean))];
+      const recordsByPatientEntries = await Promise.all(uniquePatientIds.map(async (id) => {
+        try {
+          const recordResponse = await api.get(`/doctor/patients/${id}/records`);
+          return [id, recordResponse.data?.medicalRecords || []];
+        } catch (recordError) {
+          console.error(`Failed to fetch records for patient ${id}`, recordError);
+          return [id, []];
+        }
+      }));
+      setPatientRecordsByPatientId(Object.fromEntries(recordsByPatientEntries));
     } catch (error) {
-      console.error('Failed to fetch patients', error);
-      toast.error('Failed to fetch patients');
+      console.error('❌ Failed to fetch patients:', error);
+      console.error('Error details:', error.response?.data || error.message);
+      toast.error('Failed to fetch patients: ' + (error.response?.data?.message || error.message));
     } finally {
       // no-op
     }
   };
 
   const addMedicine = () => {
-    setMedicines([...medicines, { name: '', dosage: '', duration: '', instructions: '' }]);
+    setMedicines([...medicines, { name: '', dosage: '', frequency: '', duration: '', instructions: '' }]);
   };
 
   const removeMedicine = (index) => {
@@ -221,17 +402,17 @@ const DoctorPrescription = () => {
         patientImage: patientImageDataUrl
       });
 
-      // Update appointment status to "reviewed" after prescription is created
+      // Ensure appointment review is completed after prescription issuance
       try {
         await api.patch(`/doctor/appointments/${patient?.appointmentId}/status`, {
-          status: 'reviewed'
+          reviewed: true
         });
       } catch (error) {
-        console.warn('Could not update appointment status:', error);
+        console.warn('Could not complete appointment review:', error);
       }
 
       toast.success('Prescription created successfully and sent to patient!');
-      setMedicines([{ name: '', dosage: '', duration: '', instructions: '' }]);
+      setMedicines([{ name: '', dosage: '', frequency: '', duration: '', instructions: '' }]);
       setDiagnosis('');
       setPrescriptionNotes('');
       setDoctorSealDataUrl(null);
@@ -247,39 +428,15 @@ const DoctorPrescription = () => {
     }
   };
 
-  // Get health status from lab results
   const getHealthStatus = () => {
-    if (!patientRecords || patientRecords.length === 0) return { status: 'unknown', critical: false };
-
-    const latest = patientRecords[0];
-    const glucoseMonitoring = latest?.glucoseMonitoring || {};
-    const sugarLevel = latest?.vitalSigns?.glucose ?? glucoseMonitoring?.randomBloodGlucose;
-    const bpRaw = latest?.vitalSigns?.bloodPressure;
-    const systolic = typeof bpRaw === 'string' ? Number(String(bpRaw).split('/')[0]) : undefined;
-    const temperature = latest?.vitalSigns?.temperature;
-    const isCritical = (sugarLevel && sugarLevel > 300) || (systolic && systolic > 180) || (temperature && temperature > 39);
-    const isWarning = (sugarLevel && sugarLevel > 200) || (systolic && systolic > 140) || (temperature && temperature > 38);
-
-    return {
-      status: isCritical ? 'critical' : isWarning ? 'warning' : 'normal',
-      critical: isCritical,
-      latest: {
-        sugarLevel,
-        bloodPressure: bpRaw,
-        temperature,
-        symptoms: Array.isArray(latest?.symptoms) ? latest.symptoms.join(', ') : latest?.symptoms,
-        testDate: glucoseMonitoring?.testDate || latest?.visitDate || latest?.createdAt,
-        fastingPlasmaGlucose: glucoseMonitoring?.fastingPlasmaGlucose,
-        postprandialGlucose: glucoseMonitoring?.postprandialGlucose,
-        randomBloodGlucose: glucoseMonitoring?.randomBloodGlucose,
-        hba1c: glucoseMonitoring?.hba1c,
-        serumInsulin: glucoseMonitoring?.serumInsulin,
-        ogttResult: glucoseMonitoring?.ogttResult
-      }
-    };
+    return deriveAlertStatusFromRecords(patientRecords);
   };
 
-  // Prepare grouped + filtered view
+  const getHealthStatusByPatientId = (id) => {
+    const records = patientRecordsByPatientId[id] || [];
+    return deriveAlertStatusFromRecords(records);
+  };
+
   const filteredGrouped = {};
   dates.forEach((d) => {
     filteredGrouped[d] = (groupedPatients[d] || []).filter(pat => {
@@ -288,247 +445,219 @@ const DoctorPrescription = () => {
     });
   });
 
-  const patientsForSelectedDate = selectedDate ? (filteredGrouped[selectedDate] || []) : [];
+  const visibleDates = dates.filter((d) => (filteredGrouped[d] || []).length > 0);
+
+  const getLabReportValue = (report, key) => {
+    const value = report?.tests?.[key]?.result;
+    return value === 0 || value ? value : null;
+  };
+
+  const downloadLabReportDocument = async (fileUrl, fileName) => {
+    if (!fileUrl) {
+      toast.error('Lab report file is not available');
+      return;
+    }
+
+    try {
+      const response = await fetch(fileUrl);
+      if (!response.ok) {
+        throw new Error('Unable to fetch file');
+      }
+
+      const blob = await response.blob();
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = downloadUrl;
+      link.download = fileName || 'lab-report';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch (error) {
+      window.open(fileUrl, '_blank', 'noopener,noreferrer');
+      toast.info('Opened report in new tab. If download does not start, use browser download.');
+    }
+  };
+
+  const selectedPatientHealth = getHealthStatus();
+  const selectedPatientAlertMeta = getAlertMeta(selectedPatientHealth.status);
 
   return (
-    <div className="space-y-4 pb-12">
-      {/* Compact Header Section */}
-      <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-lg shadow-md p-4 text-white">
-        <div className="flex items-center justify-between">
+    <div className="space-y-6 pb-12 w-full px-2 md:px-4 mt-6">
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-8 text-slate-800">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div>
-            <h1 className="text-2xl font-bold mb-1">
-              📝 Manage Prescriptions
+            <h1 className="text-3xl font-extrabold text-slate-900 mb-2">
+              Prescription Management
             </h1>
-            <p className="text-blue-100 text-sm">
+            <p className="text-slate-500 font-medium">
               {patientId
-                ? `Prescribing: ${patient?.userId?.firstName} ${patient?.userId?.lastName}`
-                : 'Select a patient to prescribe'}
+                ? `Creating prescription for ${patient?.userId?.firstName} ${patient?.userId?.lastName}`
+                : 'Select a patient or view history before prescribing'}
             </p>
           </div>
-          <div className="text-4xl opacity-20">📋</div>
-        </div>
 
-        {!patientId && dates.length > 0 && (
-          <div className="flex gap-2 mt-3">
-            <div className="bg-white bg-opacity-20 rounded-lg p-2 flex-1">
-              <p className="text-blue-100 text-xs">Total Patients</p>
-              <p className="text-2xl font-bold">{patients.length}</p>
+          {!patientId && (
+            <div className="flex gap-4">
+              <div className="bg-blue-50/50 border border-blue-100 rounded-2xl p-4 min-w-[140px] text-center">
+                <p className="text-blue-400 text-[10px] font-bold uppercase tracking-widest mb-1">Total Patients</p>
+                <p className="text-3xl font-black text-blue-600">{patients.length}</p>
+              </div>
+              <div className="bg-indigo-50/50 border border-indigo-100 rounded-2xl p-4 min-w-[140px] text-center">
+                <p className="text-indigo-400 text-[10px] font-bold uppercase tracking-widest mb-1">Dates</p>
+                <p className="text-3xl font-black text-indigo-600">{dates.length}</p>
+              </div>
             </div>
-            <div className="bg-white bg-opacity-20 rounded-lg p-2 flex-1">
-              <p className="text-blue-100 text-xs">Dates</p>
-              <p className="text-2xl font-bold">{dates.length}</p>
-            </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      {/* If no patientId, show patient selection */}
       {!patientId && (
         <>
-          {/* Search Bar */}
-          <div className="bg-white rounded-xl shadow-md p-4">
-            <label className="block text-sm font-semibold text-gray-700 mb-2">
-              🔍 Search Patient by Name
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5">
+            <label className="block text-sm font-bold text-slate-700 mb-2">
+              Search Patient by Name
             </label>
             <input
               type="text"
               placeholder="Enter patient name..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full px-4 py-2 border-2 border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm transition"
+              className="w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500 text-sm transition outline-none"
             />
           </div>
 
-          {dates.length > 0 ? (
-            <>
-              {/* Compact Date Tabs */}
-              <div className="bg-white rounded-xl shadow-md p-4">
-                <h2 className="text-base font-bold text-gray-900 mb-3">📅 Appointments</h2>
-                <div className="flex gap-2">
-                  {dates.map((d) => {
-                    const count = (groupedPatients[d] || []).length;
-                    const today = new Date();
-                    today.setHours(0, 0, 0, 0);
-                    const todayStr = today.toISOString().slice(0, 10);
-                    const dateObj = new Date(d);
-                    const tomorrow = new Date(today);
-                    tomorrow.setDate(tomorrow.getDate() + 1);
-                    const tomorrowStr = tomorrow.toISOString().slice(0, 10);
-                    const isToday = d === todayStr;
-                    const isTomorrow = d === tomorrowStr;
-                    const formatted = isToday ? 'Today' : (isTomorrow ? 'Tomorrow' : dateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
-                    const dayName = dateObj.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-                    const isSelected = selectedDate === d;
+          {visibleDates.length > 0 ? (
+            <div className="space-y-10">
+              {visibleDates.map((d) => {
+                const patientsForDate = filteredGrouped[d] || [];
+                const dayName = formatDateHeader(d).split('.')[0]; // Simplification for day
+                const dateLabel = formatDateHeader(d);
 
-                    return (
-                      <button
-                        key={d}
-                        onClick={() => setSelectedDate(d)}
-                        className={`flex-1 px-3 py-2 rounded-lg border-2 transition text-sm font-semibold ${isSelected
-                            ? 'bg-blue-600 text-white border-blue-700 shadow-md'
-                            : 'bg-white text-gray-800 border-gray-300 hover:border-blue-400'
-                          }`}
-                      >
-                        <div className="font-bold">{formatted}</div>
-                        <div className="text-xs opacity-80">{dayName}</div>
-                        <div className="text-xs opacity-75">{count} patient{count !== 1 ? 's' : ''}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+                return (
+                  <div key={d} className="space-y-6">
+                    {/* Date Header matching the Appointments layout */}
+                    <div className="flex items-center gap-4 bg-indigo-50/50 p-4 rounded-[2rem] border border-indigo-100 overflow-hidden sticky top-6 z-20 backdrop-blur-sm">
+                      <div className="bg-indigo-600 text-white w-12 h-12 rounded-2xl flex flex-col items-center justify-center font-black leading-tight shadow-lg">
+                        <span className="text-[10px] uppercase font-bold">{dayName}</span>
+                        <span className="text-lg font-black">{d.split('-')[2]}</span>
+                      </div>
+                      <div>
+                        <h3 className="text-xl font-black text-slate-900 tracking-tight">
+                          {dateLabel}
+                        </h3>
+                        <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">
+                          {patientsForDate.length} patient{patientsForDate.length !== 1 ? 's' : ''} to prescribe
+                        </p>
+                      </div>
+                    </div>
 
-              {/* Patients List for selected date */}
-              <div className="space-y-2">
-                <h2 className="text-base font-bold text-gray-900 flex items-center gap-2">
-                  👥 Pending Patients
-                </h2>
-                {patientsForSelectedDate.length > 0 ? (
-                  <div className="space-y-2">
-                    {patientsForSelectedDate.map((pat) => {
-                      const patAge = pat.userId?.dateOfBirth
-                        ? new Date().getFullYear() - new Date(pat.userId.dateOfBirth).getFullYear()
-                        : 'N/A';
+                    {/* Vertical List Items */}
+                    <div className="space-y-4 ml-6 lg:ml-12 border-l-4 border-slate-100 pl-6 lg:pl-10">
+                      {patientsForDate.map((pat) => {
+                        const healthStatus = getHealthStatusByPatientId(pat._id);
+                        const alertMeta = getAlertMeta(healthStatus.status);
+                        const fullName = `${pat.userId?.firstName} ${pat.userId?.lastName}`;
+                        const age = pat.userId?.dateOfBirth
+                          ? new Date().getFullYear() - new Date(pat.userId.dateOfBirth).getFullYear()
+                          : 'N/A';
 
-                      const appointmentTime = new Date(pat.appointmentDate);
-                      const now = new Date();
-                      const canAddPrescription = (prescriptionAccess?.canAccess) || (now >= appointmentTime);
-                      const countdown = appointmentTimers[pat._id];
-                      const isExpanded = expandedPatient === pat._id;
-
-                      return (
-                        <div
-                          key={pat._id}
-                          className={`bg-white rounded-lg shadow-md overflow-hidden transition border-l-4 ${canAddPrescription ? 'border-l-green-500' : 'border-l-yellow-500'
-                            }`}
-                        >
-                          {/* Collapsed View - Patient Info */}
+                        return (
                           <div
-                            onClick={() => setExpandedPatient(isExpanded ? null : pat._id)}
-                            className="px-4 py-3 cursor-pointer hover:bg-gray-50 transition"
+                            key={pat._id}
+                            className="bg-white rounded-xl p-4 md:p-6 border border-slate-200 shadow-sm hover:shadow-md transition-all duration-300 relative group"
                           >
-                            <div className="flex items-center gap-3 justify-between">
-                              <div className="flex items-center gap-3 flex-1 min-w-0">
-                                {/* Avatar */}
-                                <div className="h-10 w-10 rounded-full bg-blue-600 flex items-center justify-center text-white font-bold text-sm flex-shrink-0">
-                                  {pat.userId?.firstName?.charAt(0) || 'P'}{pat.userId?.lastName?.charAt(0) || ''}
+                            <div className={`absolute top-4 right-4 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-tighter ${alertMeta.badgeClasses}`}>
+                              {alertMeta.label} Alert
+                            </div>
+                            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                              <div className="flex items-center gap-4">
+                                <div className="w-12 h-12 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-700 font-black text-lg">
+                                  {pat.userId?.firstName?.charAt(0)}
                                 </div>
-
-                                {/* Patient Info */}
-                                <div className="min-w-0">
-                                  <h3 className="text-sm font-bold text-gray-900 truncate">
-                                    {pat.userId?.firstName} {pat.userId?.lastName}
-                                  </h3>
-                                  <p className="text-xs text-gray-600">{new Date(pat.appointmentDate).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} • {pat.reason?.split(' ').slice(0, 2).join(' ') || 'N/A'}</p>
+                                <div className="space-y-1">
+                                  <h4 className="text-lg font-bold text-slate-900 leading-tight">
+                                    {fullName}
+                                  </h4>
+                                  <div className="flex flex-wrap items-center gap-2 text-slate-500 font-medium text-xs">
+                                    <span>Age: {age}</span>
+                                    <span>•</span>
+                                    <span>{pat.userId?.gender || 'N/A'}</span>
+                                    <span>•</span>
+                                    <span>{pat.userId?.phone || '+00 0000 0000'}</span>
+                                  </div>
                                 </div>
                               </div>
 
-                              {/* Status Badge */}
-                              <div className={`px-2 py-1 rounded text-xs font-bold flex-shrink-0 ${canAddPrescription
-                                  ? 'bg-green-100 text-green-800'
-                                  : 'bg-yellow-100 text-yellow-800'
-                                }`}>
-                                {canAddPrescription ? '✅ Ready' : '⏰ Wait'}
-                              </div>
+                              <div className="grid grid-cols-2 md:flex md:flex-row gap-4 border-t border-slate-100 pt-4 sm:border-0 sm:pt-0">
+                                <div className="space-y-1">
+                                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Time</p>
+                                  <div className="flex items-center gap-1.5 text-slate-700 font-semibold text-sm whitespace-nowrap">
+                                    <Clock size={14} className="text-indigo-500" />
+                                    {pat.timeSlot?.startTime ? 'Booked' : 'TBD'}
+                                  </div>
+                                </div>
 
-                              {/* Expand Icon */}
-                              <div className="text-xl ml-2 flex-shrink-0">
-                                {isExpanded ? '▼' : '▶'}
+                                <div className="space-y-1 md:w-32 hidden lg:block">
+                                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Reason</p>
+                                  <div className="text-slate-700 font-semibold text-sm line-clamp-1">
+                                    {pat.reason || 'General'}
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1">
+                                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Appt ID</p>
+                                  <div className="text-slate-700 font-semibold text-sm uppercase">
+                                    #{pat.appointmentId?.slice(-6)}
+                                  </div>
+                                </div>
+
+                                <div className="col-span-2 flex items-center gap-2 mt-2 sm:mt-0">
+                                  <button
+                                    onClick={() => navigate(`/doctor/prescriptions/${pat._id}`)}
+                                    className="flex-1 px-4 py-2 bg-indigo-600 text-white rounded-lg text-xs font-bold hover:bg-indigo-700 transition-colors whitespace-nowrap"
+                                  >
+                                    Prescribe
+                                  </button>
+                                  <button
+                                    onClick={() => navigate(`/doctor/patients-medical-records/${pat._id}`)}
+                                    className="flex-1 px-4 py-2 border border-slate-300 text-slate-700 rounded-lg text-xs font-bold hover:bg-slate-50 transition-colors whitespace-nowrap"
+                                  >
+                                    History
+                                  </button>
+                                </div>
                               </div>
                             </div>
                           </div>
-
-                          {/* Expanded View - Full Details */}
-                          {isExpanded && (
-                            <div className={`px-4 py-3 border-t-2 border-gray-200 ${canAddPrescription
-                                ? 'bg-green-50'
-                                : 'bg-yellow-50'
-                              }`}>
-                              <div className="grid grid-cols-2 gap-3 mb-3">
-                                <div>
-                                  <p className="text-xs text-gray-600 font-semibold uppercase">Age</p>
-                                  <p className="text-sm font-bold text-gray-900">{patAge} yrs</p>
-                                </div>
-                                <div>
-                                  <p className="text-xs text-gray-600 font-semibold uppercase">Blood Group</p>
-                                  <p className="text-sm font-bold text-gray-900">{pat.bloodGroup || 'N/A'}</p>
-                                </div>
-                                <div>
-                                  <p className="text-xs text-gray-600 font-semibold uppercase">Phone</p>
-                                  <p className="text-sm font-bold text-gray-900">{pat.userId?.phone || 'N/A'}</p>
-                                </div>
-                                <div>
-                                  <p className="text-xs text-gray-600 font-semibold uppercase">Status</p>
-                                  <p className="text-sm font-bold text-blue-800">Status: {pat.appointmentStatus === 'pending' ? 'Pending' : pat.appointmentStatus}</p>
-                                </div>
-                              </div>
-
-                              {countdown && !canAddPrescription && (
-                                <div className="p-2 bg-yellow-100 border border-yellow-300 rounded-lg text-center mb-3">
-                                  <p className="text-xs text-yellow-800 font-bold">⏰ {countdown}</p>
-                                </div>
-                              )}
-
-                              <div className="flex flex-wrap gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => canAddPrescription && navigate(`/doctor/prescriptions/${pat._id}`)}
-                                  disabled={!canAddPrescription}
-                                  className={`flex-1 py-2 px-3 rounded-lg text-xs font-bold transition ${canAddPrescription
-                                      ? 'bg-green-600 text-white hover:bg-green-700'
-                                      : 'bg-gray-300 text-gray-600 cursor-not-allowed'
-                                    }`}
-                                >
-                                  ✍️ Prescribe
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => navigate(`/doctor/patients-medical-records/${pat._id}`)}
-                                  className="flex-1 py-2 px-3 rounded-lg text-xs font-bold border-2 border-blue-600 bg-white text-blue-600 hover:bg-blue-50 transition"
-                                >
-                                  📊 Records
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => navigate(`/doctor/patients-medical-records/${pat._id}`)}
-                                  className="flex-1 py-2 px-3 rounded-lg text-xs font-bold border-2 border-gray-600 bg-white text-gray-600 hover:bg-gray-50 transition"
-                                >
-                                  📜 View History
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
-                ) : searchTerm ? (
-                  <div className="text-center py-8 bg-gray-50 rounded-xl">
-                    <div className="text-3xl mb-2">🔍</div>
-                    <p className="text-gray-500 text-sm font-semibold">No patients match your search</p>
-                  </div>
-                ) : (
-                  <div className="text-center py-8 bg-gray-50 rounded-xl">
-                    <div className="text-3xl mb-2">👥</div>
-                    <p className="text-gray-500 text-sm font-semibold">No patients pending</p>
-                  </div>
-                )}
+                );
+              })}
+            </div>
+          ) : dates.length > 0 ? (
+            <div className="text-center py-24 bg-white rounded-[3rem] border border-slate-100 shadow-sm mt-8">
+              <div className="bg-slate-50 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-6">
+                <Search size={32} className="text-slate-300" />
               </div>
-            </>
+              <p className="text-slate-500 font-black uppercase tracking-tight text-xl">No matching patients</p>
+              <p className="text-slate-400 text-sm mt-1 font-medium">Try a different name or clear the search</p>
+            </div>
           ) : (
-            <div className="text-center py-12 bg-gradient-to-b from-gray-50 to-white rounded-xl border-2 border-dashed border-gray-300 shadow-md">
-              <div className="text-4xl mb-2">📅</div>
-              <p className="text-gray-500 text-lg font-bold">No Appointments</p>
-              <p className="text-gray-400 text-sm mt-1">No appointments pending for today or tomorrow</p>
+            <div className="text-center py-32 bg-white rounded-[3rem] border-4 border-dashed border-slate-100 mt-8">
+              <div className="bg-slate-50 w-24 h-24 rounded-full flex items-center justify-center mx-auto mb-6">
+                <Calendar size={40} className="text-slate-200" />
+              </div>
+              <h3 className="text-2xl font-black text-slate-900 uppercase tracking-tight">Schedule Empty</h3>
+              <p className="text-slate-400 text-sm mt-2 font-medium italic">No pending appointments found for today onwards.</p>
             </div>
           )}
         </>
       )}
 
-      {/* If patientId selected, show prescription management */}
       {patientId && patient && (
         <>
-          {/* Compact Patient Summary Card */}
           <div className="bg-gradient-to-r from-indigo-50 to-blue-50 rounded-lg shadow-md border-2 border-indigo-200 p-4">
             <div className="flex items-center gap-3 mb-3">
               <div className="h-12 w-12 rounded-full bg-gradient-to-br from-indigo-600 to-blue-600 flex items-center justify-center text-white font-bold text-sm flex-shrink-0">
@@ -575,104 +704,251 @@ const DoctorPrescription = () => {
             </div>
           </div>
 
-          {/* Health Status Alert */}
-          {getHealthStatus().critical && (
+          <div className="bg-white rounded-xl shadow-md border border-slate-200 overflow-hidden">
+            <div className="px-6 py-5 bg-gradient-to-r from-sky-50 to-cyan-50 border-b border-sky-200">
+              <h3 className="text-lg font-bold text-slate-900">Patient Lab Reports</h3>
+              <p className="text-sm text-slate-600 mt-1">
+                {labReports.length > 0
+                  ? `${labReports.length} report(s) available for review`
+                  : 'No structured lab reports available yet'}
+              </p>
+            </div>
+            {labReports.length > 0 ? (
+              <div className="p-4 md:p-6 grid grid-cols-1 xl:grid-cols-2 gap-4">
+                {labReports.slice(0, 8).map((report, index) => (
+                  <div key={report._id || `${report.reportId}-${index}`} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <div className="flex items-start justify-between gap-3 mb-3">
+                      <div>
+                        <p className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                          {report.testType || 'Lab Report'}
+                        </p>
+                        <p className="text-sm font-extrabold text-slate-900 mt-1">
+                          {report.labName || 'Unknown Lab'}
+                        </p>
+                        <p className="text-xs text-slate-500 mt-1">
+                          {new Date(report.reportDate || report.sampleCollectedDate || Date.now()).toLocaleDateString()}
+                        </p>
+                      </div>
+                      <span className="px-2 py-1 rounded-full text-[10px] font-bold bg-sky-100 text-sky-700 uppercase">
+                        #{index + 1}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      {(getLabReportValue(report, 'fbs') || getLabReportValue(report, 'fbs') === 0) && (
+                        <div className="bg-white border border-slate-200 rounded-lg px-3 py-2">
+                          <p className="text-slate-500 font-semibold">FBS</p>
+                          <p className="text-slate-900 font-bold">{getLabReportValue(report, 'fbs')} mg/dL</p>
+                        </div>
+                      )}
+                      {(getLabReportValue(report, 'ppbs') || getLabReportValue(report, 'ppbs') === 0) && (
+                        <div className="bg-white border border-slate-200 rounded-lg px-3 py-2">
+                          <p className="text-slate-500 font-semibold">PPBS</p>
+                          <p className="text-slate-900 font-bold">{getLabReportValue(report, 'ppbs')} mg/dL</p>
+                        </div>
+                      )}
+                      {(getLabReportValue(report, 'rbs') || getLabReportValue(report, 'rbs') === 0) && (
+                        <div className="bg-white border border-slate-200 rounded-lg px-3 py-2">
+                          <p className="text-slate-500 font-semibold">RBS</p>
+                          <p className="text-slate-900 font-bold">{getLabReportValue(report, 'rbs')} mg/dL</p>
+                        </div>
+                      )}
+                      {(getLabReportValue(report, 'hba1c') || getLabReportValue(report, 'hba1c') === 0) && (
+                        <div className="bg-white border border-slate-200 rounded-lg px-3 py-2">
+                          <p className="text-slate-500 font-semibold">HbA1c</p>
+                          <p className="text-slate-900 font-bold">{getLabReportValue(report, 'hba1c')} %</p>
+                        </div>
+                      )}
+                    </div>
+
+                    {report.notes && (
+                      <p className="text-xs text-slate-600 mt-3 border-t border-slate-200 pt-3">
+                        {report.notes}
+                      </p>
+                    )}
+
+                    {Array.isArray(report.documents) && report.documents.length > 0 && (
+                      <div className="mt-3 border-t border-slate-200 pt-3 space-y-2">
+                        <p className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                          Attached Reports
+                        </p>
+                        {report.documents.map((doc, docIndex) => (
+                          <div
+                            key={`${doc.fileUrl || doc.fileName || 'file'}-${docIndex}`}
+                            className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-slate-800 truncate">
+                                {doc.fileName || `Lab Report ${docIndex + 1}`}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {doc.fileType || 'File'}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => downloadLabReportDocument(doc.fileUrl, doc.fileName)}
+                              className="shrink-0 px-3 py-1.5 rounded-md bg-sky-600 text-white text-xs font-bold hover:bg-sky-700 transition"
+                            >
+                              Download
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-6 text-sm text-slate-500 bg-white">
+                Lab report values will appear here once records are added for this patient.
+              </div>
+            )}
+          </div>
+
+          {selectedPatientHealth.status === 'high' && (
             <div className="bg-gradient-to-r from-red-50 to-red-100 border-l-4 border-red-600 p-6 rounded-xl shadow-md">
               <div className="flex items-start gap-3">
                 <span className="text-3xl mt-1">🔴</span>
                 <div className="flex-1">
-                  <h3 className="text-lg font-bold text-red-900">Critical Lab Results Alert</h3>
-                  <p className="text-red-800 mt-1">Patient requires immediate medical attention. Review lab values before prescribing.</p>
+                  <h3 className="text-lg font-bold text-red-900">High Glucose Alert</h3>
+                  <p className="text-red-800 mt-1">Latest glucose readings are very high. Prioritize review before prescribing.</p>
                   <div className="mt-3 text-sm text-red-700 space-y-1 bg-white bg-opacity-50 p-3 rounded">
-                    {getHealthStatus().latest.sugarLevel && <p>🩸 Sugar Level: {getHealthStatus().latest.sugarLevel} mg/dL (CRITICAL)</p>}
-                    {getHealthStatus().latest.temperature && <p>🌡️ Temperature: {getHealthStatus().latest.temperature}°C (CRITICAL)</p>}
+                    {selectedPatientHealth.latest.sugarLevel && <p>Sugar Level: {selectedPatientHealth.latest.sugarLevel} mg/dL (HIGH)</p>}
                   </div>
                 </div>
               </div>
             </div>
           )}
 
-          {getHealthStatus().status === 'warning' && !getHealthStatus().critical && (
+          {selectedPatientHealth.status === 'medium' && (
             <div className="bg-gradient-to-r from-yellow-50 to-orange-100 border-l-4 border-yellow-600 p-6 rounded-xl shadow-md">
               <div className="flex items-start gap-3">
                 <span className="text-3xl mt-1">🟡</span>
                 <div className="flex-1">
-                  <h3 className="text-lg font-bold text-yellow-900">Warning: Abnormal Lab Results</h3>
-                  <p className="text-yellow-800 mt-1">Some lab values are above normal range. Consider before prescribing.</p>
+                  <h3 className="text-lg font-bold text-yellow-900">Medium Glucose Alert</h3>
+                  <p className="text-yellow-800 mt-1">Glucose readings are above normal range. Consider this before prescribing.</p>
                 </div>
               </div>
             </div>
           )}
 
-          {/* Latest Lab Results */}
-          {getHealthStatus().latest && getHealthStatus().status !== 'unknown' && (
-            <div className={`rounded-xl p-6 shadow-md border-l-4 ${getHealthStatus().status === 'critical' ? 'bg-red-50 border-l-red-600' :
-                getHealthStatus().status === 'warning' ? 'bg-yellow-50 border-l-yellow-600' :
-                  'bg-green-50 border-l-green-600'
+          {selectedPatientHealth.latest && (
+            <div className={`rounded-xl p-6 shadow-md border-l-4 ${selectedPatientHealth.status === 'high' ? 'bg-red-50 border-l-red-600' :
+              selectedPatientHealth.status === 'medium' ? 'bg-yellow-50 border-l-yellow-600' :
+                'bg-green-50 border-l-green-600'
               }`}>
               <h4 className="text-lg font-bold text-gray-900 mb-4 flex items-center gap-2">
                 📊 Latest Lab Results
+                <span className={`px-2 py-0.5 text-[10px] font-black uppercase rounded-full ${selectedPatientAlertMeta.badgeClasses}`}>
+                  {selectedPatientAlertMeta.label} Alert
+                </span>
               </h4>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                {(getHealthStatus().latest.fastingPlasmaGlucose || getHealthStatus().latest.fastingPlasmaGlucose === 0) && (
+                {(selectedPatientHealth.latest.fastingPlasmaGlucose || selectedPatientHealth.latest.fastingPlasmaGlucose === 0) && (
                   <div className="bg-white p-4 rounded-lg shadow-sm">
                     <p className="text-xs text-gray-600 font-semibold uppercase mb-1">Fasting (Before Eating)</p>
-                    <p className="text-xl font-bold text-gray-900">{getHealthStatus().latest.fastingPlasmaGlucose}</p>
+                    <p className="text-xl font-bold text-gray-900">{selectedPatientHealth.latest.fastingPlasmaGlucose}</p>
                     <p className="text-xs text-gray-600 mt-1">mg/dL</p>
                   </div>
                 )}
-                {(getHealthStatus().latest.postprandialGlucose || getHealthStatus().latest.postprandialGlucose === 0) && (
+                {(selectedPatientHealth.latest.postprandialGlucose || selectedPatientHealth.latest.postprandialGlucose === 0) && (
                   <div className="bg-white p-4 rounded-lg shadow-sm">
                     <p className="text-xs text-gray-600 font-semibold uppercase mb-1">Postprandial (After Eating)</p>
-                    <p className="text-xl font-bold text-gray-900">{getHealthStatus().latest.postprandialGlucose}</p>
+                    <p className="text-xl font-bold text-gray-900">{selectedPatientHealth.latest.postprandialGlucose}</p>
                     <p className="text-xs text-gray-600 mt-1">mg/dL</p>
                   </div>
                 )}
-                {(getHealthStatus().latest.randomBloodGlucose || getHealthStatus().latest.randomBloodGlucose === 0) && (
+                {(selectedPatientHealth.latest.randomBloodGlucose || selectedPatientHealth.latest.randomBloodGlucose === 0) && (
                   <div className="bg-white p-4 rounded-lg shadow-sm">
                     <p className="text-xs text-gray-600 font-semibold uppercase mb-1">Random Blood Glucose</p>
-                    <p className="text-xl font-bold text-gray-900">{getHealthStatus().latest.randomBloodGlucose}</p>
+                    <p className="text-xl font-bold text-gray-900">{selectedPatientHealth.latest.randomBloodGlucose}</p>
                     <p className="text-xs text-gray-600 mt-1">mg/dL</p>
                   </div>
                 )}
-                {(getHealthStatus().latest.hba1c || getHealthStatus().latest.hba1c === 0) && (
+                {(selectedPatientHealth.latest.hba1c || selectedPatientHealth.latest.hba1c === 0) && (
                   <div className="bg-white p-4 rounded-lg shadow-sm">
                     <p className="text-xs text-gray-600 font-semibold uppercase mb-1">HbA1c</p>
-                    <p className="text-xl font-bold text-gray-900">{getHealthStatus().latest.hba1c}</p>
+                    <p className="text-xl font-bold text-gray-900">{selectedPatientHealth.latest.hba1c}</p>
                     <p className="text-xs text-gray-600 mt-1">%</p>
                   </div>
                 )}
-                {(getHealthStatus().latest.serumInsulin || getHealthStatus().latest.serumInsulin === 0) && (
+                {(selectedPatientHealth.latest.serumInsulin || selectedPatientHealth.latest.serumInsulin === 0) && (
                   <div className="bg-white p-4 rounded-lg shadow-sm">
                     <p className="text-xs text-gray-600 font-semibold uppercase mb-1">Serum Insulin</p>
-                    <p className="text-xl font-bold text-gray-900">{getHealthStatus().latest.serumInsulin}</p>
+                    <p className="text-xl font-bold text-gray-900">{selectedPatientHealth.latest.serumInsulin}</p>
                     <p className="text-xs text-gray-600 mt-1">uIU/mL</p>
                   </div>
                 )}
-                {(getHealthStatus().latest.ogttResult || getHealthStatus().latest.ogttResult === 0) && (
+                {(selectedPatientHealth.latest.ogttResult || selectedPatientHealth.latest.ogttResult === 0) && (
                   <div className="bg-white p-4 rounded-lg shadow-sm">
                     <p className="text-xs text-gray-600 font-semibold uppercase mb-1">OGTT Result</p>
-                    <p className="text-xl font-bold text-gray-900">{getHealthStatus().latest.ogttResult}</p>
+                    <p className="text-xl font-bold text-gray-900">{selectedPatientHealth.latest.ogttResult}</p>
                     <p className="text-xs text-gray-600 mt-1">mg/dL</p>
                   </div>
                 )}
-                {getHealthStatus().latest.symptoms && (
+                {selectedPatientHealth.latest.symptoms && (
                   <div className="bg-white p-4 rounded-lg shadow-sm md:col-span-3">
                     <p className="text-xs text-gray-600 font-semibold uppercase mb-1">Symptoms</p>
-                    <p className="text-sm font-bold text-gray-900">{getHealthStatus().latest.symptoms}</p>
+                    <p className="text-sm font-bold text-gray-900">{selectedPatientHealth.latest.symptoms}</p>
                   </div>
                 )}
               </div>
             </div>
           )}
 
-          {/* Quick Links */}
+          <div className="bg-white rounded-xl shadow-md border border-slate-200 overflow-hidden mt-6">
+            <div className="px-6 py-5 bg-gradient-to-r from-indigo-50 to-blue-50 border-b border-indigo-100">
+              <h3 className="text-lg font-bold text-slate-900">Patient Medical History</h3>
+              <p className="text-sm text-slate-600 mt-1">
+                {patientRecords.length > 0
+                  ? `${patientRecords.length} record(s) logged by doctor or patient`
+                  : 'No previous medical records found'}
+              </p>
+            </div>
+            {patientRecords.length > 0 ? (
+              <div className="p-4 md:p-6 space-y-4">
+                {patientRecords.slice(0, 5).map((record, index) => (
+                  <div key={record._id || index} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <div className="flex justify-between items-start mb-2">
+                      <div>
+                        <p className="text-sm font-bold text-slate-900">
+                          {record.chiefComplaint || 'No chief complaint provided'}
+                        </p>
+                        <p className="text-xs text-slate-500 mt-1">
+                          Visit Date: {new Date(record.visitDate || record.createdAt).toLocaleDateString()}
+                        </p>
+                      </div>
+                      <span className={`text-[10px] font-black uppercase px-2 py-1 rounded-md ${record.doctorId ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700 animate-pulse'}`}>
+                        {record.doctorId
+                          ? (['pending doctor review', 'pending clinical review', 'glucose monitoring entry', 'reviewed'].includes((record.diagnosis || '').toLowerCase().trim())
+                            ? 'Completed'
+                            : (record.diagnosis || 'Completed'))
+                          : 'Pending Review'
+                        }
+                      </span>
+                    </div>
+                    {record.notes && (
+                      <p className="text-xs text-slate-600 mt-2 p-2 bg-white rounded border border-slate-200 italic">
+                        {record.notes}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-6 text-sm text-slate-500 bg-white">
+                Patient medical records will appear here once added or submitted.
+              </div>
+            )}
+          </div>
+
           <div className="flex flex-wrap gap-2">
             <button
               onClick={() => navigate(`/doctor/patients-medical-records/${patientId}`)}
               className="px-4 py-2 bg-gradient-to-r from-purple-600 to-pink-600 text-white rounded-lg text-xs font-bold hover:from-purple-700 hover:to-pink-700 transition shadow-md"
             >
-              📋 Medical Records
+              📋 View Full History
             </button>
             <button
               onClick={() => navigate('/doctor/appointments')}
@@ -682,7 +958,6 @@ const DoctorPrescription = () => {
             </button>
           </div>
 
-          {/* Prescription History */}
           {prescriptions.length > 0 && (
             <div className="bg-white rounded-xl shadow-md border border-gray-200 overflow-hidden">
               <div className="px-6 py-5 bg-gradient-to-r from-emerald-50 to-teal-50 border-b border-emerald-200">
@@ -691,7 +966,7 @@ const DoctorPrescription = () => {
                 </h3>
                 <p className="text-sm text-gray-600 mt-1">{prescriptions.length} previous prescription(s)</p>
               </div>
-              <div className="space-y-4 p-6 max-h-96 overflow-y-auto">
+              <div className="space-y-4 p-6">
                 {prescriptions.map((prescription) => (
                   <div key={prescription._id} className="border-l-4 border-emerald-500 bg-gradient-to-r from-emerald-50 to-teal-50 rounded-lg p-4">
                     <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
@@ -727,21 +1002,19 @@ const DoctorPrescription = () => {
               </div>
             </div>
           )}
-          {/* Create New Prescription Form */}
-          <form onSubmit={handleSubmit} className="space-y-3">
-            {/* Medicines Section */}
-            <div className="bg-white rounded-lg shadow-md overflow-hidden">
-              <div className="bg-gradient-to-r from-blue-600 to-indigo-600 px-4 py-3">
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="bg-slate-50 border-b border-slate-200 px-5 py-4">
                 <div className="flex justify-between items-center">
-                  <h3 className="text-base font-bold text-white flex items-center gap-2">
-                    💊 Medications
+                  <h3 className="text-lg font-bold text-slate-800 tracking-tight">
+                    Medications
                   </h3>
                   <button
                     type="button"
                     onClick={addMedicine}
-                    className="inline-flex items-center px-3 py-1 border-2 border-white text-white text-xs font-bold rounded-lg hover:bg-white hover:text-blue-600 transition"
+                    className="inline-flex items-center px-4 py-1.5 bg-cyan-50 text-cyan-700 border border-cyan-200 text-sm font-semibold rounded-md hover:bg-cyan-100 hover:text-cyan-800 transition"
                   >
-                    ➕ Add
+                    + Add Medicine
                   </button>
                 </div>
               </div>
@@ -852,11 +1125,10 @@ const DoctorPrescription = () => {
               </div>
             </div>
 
-            {/* Prescription Notes */}
-            <div className="bg-white rounded-lg shadow-md overflow-hidden">
-              <div className="bg-gradient-to-r from-purple-600 to-pink-600 px-4 py-3">
-                <h3 className="text-base font-bold text-white flex items-center gap-2">
-                  📝 Notes & Instructions
+            <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+              <div className="bg-slate-50 border-b border-slate-200 px-5 py-4">
+                <h3 className="text-lg font-bold text-slate-800 tracking-tight">
+                  Notes & Instructions
                 </h3>
               </div>
               <div className="p-3 space-y-3">
@@ -886,7 +1158,6 @@ const DoctorPrescription = () => {
                   />
                 </div>
 
-                {/* Doctor Seal Upload */}
                 <div className="bg-yellow-50 p-3 rounded-lg border-2 border-yellow-200">
                   <label className="block text-xs font-bold text-gray-800 mb-2 flex items-center gap-2">
                     🏥 Doctor Seal
@@ -910,7 +1181,6 @@ const DoctorPrescription = () => {
                   )}
                 </div>
 
-                {/* Patient Image Upload */}
                 <div className="bg-blue-50 p-3 rounded-lg border-2 border-blue-200">
                   <label className="block text-xs font-bold text-gray-800 mb-2 flex items-center gap-2">
                     📸 Patient Photo
@@ -936,43 +1206,42 @@ const DoctorPrescription = () => {
               </div>
             </div>
 
-            {/* Action Buttons */}
-            <div className="flex flex-wrap gap-2 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-6 pb-2">
               <button
                 type="button"
                 onClick={() => navigate('/doctor/appointments')}
-                className="px-4 py-2 border-2 border-gray-400 text-gray-700 rounded-lg text-xs font-bold hover:bg-gray-100"
+                className="px-6 py-2 bg-white border border-slate-300 text-slate-700 rounded-md text-sm font-bold hover:bg-slate-50 transition shadow-sm"
               >
-                ← Back
+                Go Back
               </button>
 
-              <button
-                type="reset"
-                onClick={() => {
-                  setMedicines([{ name: '', dosage: '', duration: '', instructions: '' }]);
-                  setDiagnosis('');
-                  setPrescriptionNotes('');
-                }}
-                className="px-4 py-2 border-2 border-orange-500 text-orange-700 rounded-lg text-xs font-bold hover:bg-orange-50"
-              >
-                🔄 Clear
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="reset"
+                  onClick={() => {
+                    setMedicines([{ name: '', dosage: '', frequency: '', duration: '', instructions: '' }]);
+                    setDiagnosis('');
+                    setPrescriptionNotes('');
+                  }}
+                  className="px-6 py-2 bg-white border border-red-200 text-red-600 rounded-md text-sm font-bold hover:bg-red-50 transition shadow-sm"
+                >
+                  Clear Form
+                </button>
 
-              <button
-                type="submit"
-                disabled={submitting || medicines.every(med => !med.name.trim())}
-                className="ml-auto px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg text-xs font-bold disabled:opacity-50 flex items-center gap-1"
-              >
-                {submitting ? (
-                  <>
-                    <span className="inline-block animate-spin">⏳</span> Creating...
-                  </>
-                ) : (
-                  <>
-                    ✓ Create Prescription
-                  </>
-                )}
-              </button>
+                <button
+                  type="submit"
+                  disabled={submitting || medicines.every(med => !med.name.trim())}
+                  className="px-6 py-2 bg-cyan-600 hover:bg-cyan-700 text-white rounded-md text-sm font-bold transition shadow-sm disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
+                >
+                  {submitting ? (
+                    <>
+                      <span className="inline-block animate-spin">⏳</span> Processing...
+                    </>
+                  ) : (
+                    'Create Prescription'
+                  )}
+                </button>
+              </div>
             </div>
           </form>
         </>
@@ -982,5 +1251,4 @@ const DoctorPrescription = () => {
 };
 
 export default DoctorPrescription;
-
 

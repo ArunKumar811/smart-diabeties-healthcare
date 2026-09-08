@@ -30,7 +30,10 @@ const getPrescriptionSummary = async (req, res) => {
         name: `${prescription.patientId?.userId?.firstName || ''} ${prescription.patientId?.userId?.lastName || ''}`.trim()
       },
       medicationCount: Array.isArray(prescription.medications) ? prescription.medications.length : 0,
-      otpRequiredForFullDetails: true
+      medications: prescription.medications || [],
+      instructions: prescription.instructions || '',
+      notes: prescription.notes || '',
+      otpRequiredForFullDetails: false
     });
   } catch (err) {
     console.error('Get prescription summary error:', err);

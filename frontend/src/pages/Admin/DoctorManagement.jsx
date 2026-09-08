@@ -1,11 +1,9 @@
-import React, { useState, useEffect, useCallback, useContext } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
-import { AuthContext } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 
 const DoctorManagement = () => {
-  const { logout } = useContext(AuthContext);
   const navigate = useNavigate();
   const [doctors, setDoctors] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -15,8 +13,6 @@ const DoctorManagement = () => {
     department: '',
     specialization: ''
   });
-  const [searchTerm, setSearchTerm] = useState('');
-  const [sortConfig, setSortConfig] = useState({ key: null, direction: 'ascending' });
 
   const [formData, setFormData] = useState({
     email: '',
@@ -60,52 +56,6 @@ const DoctorManagement = () => {
     });
   };
 
-  const handleSort = (key) => {
-    let direction = 'ascending';
-    if (sortConfig.key === key && sortConfig.direction === 'ascending') {
-      direction = 'descending';
-    }
-    setSortConfig({ key, direction });
-  };
-
-  const processedDoctors = React.useMemo(() => {
-    let searchableDoctors = doctors;
-
-    if (searchTerm) {
-      searchableDoctors = searchableDoctors.filter(doc => {
-        const fullName = `${doc.userId?.firstName || ''} ${doc.userId?.lastName || ''}`.toLowerCase();
-        const email = (doc.userId?.email || '').toLowerCase();
-        const term = searchTerm.toLowerCase();
-        return fullName.includes(term) || email.includes(term) || doc.licenseNumber?.toLowerCase().includes(term);
-      });
-    }
-
-    if (sortConfig.key !== null) {
-      searchableDoctors.sort((a, b) => {
-        let aValue = a[sortConfig.key];
-        let bValue = b[sortConfig.key];
-
-        // Handle nested userId properties
-        if (sortConfig.key === 'name') {
-          aValue = `${a.userId?.firstName} ${a.userId?.lastName}`;
-          bValue = `${b.userId?.firstName} ${b.userId?.lastName}`;
-        } else if (sortConfig.key === 'email' || sortConfig.key === 'phone' || sortConfig.key === 'isActive') {
-          aValue = a.userId?.[sortConfig.key];
-          bValue = b.userId?.[sortConfig.key];
-        }
-
-        if (aValue < bValue) {
-          return sortConfig.direction === 'ascending' ? -1 : 1;
-        }
-        if (aValue > bValue) {
-          return sortConfig.direction === 'ascending' ? 1 : -1;
-        }
-        return 0;
-      });
-    }
-    return searchableDoctors;
-  }, [doctors, searchTerm, sortConfig]);
-
   const handleInputChange = (e) => {
     setFormData({
       ...formData,
@@ -113,25 +63,79 @@ const DoctorManagement = () => {
     });
   };
 
+  const validateForm = () => {
+    // Check required fields
+    if (!formData.email?.trim() || !formData.firstName?.trim() || !formData.lastName?.trim() || !formData.phone?.trim()) {
+      toast.error('Email, First Name, Last Name, and Phone are required');
+      return false;
+    }
+
+    // Check password for new doctors
+    if (!editingDoctor && !formData.password?.trim()) {
+      toast.error('Password is required for new doctors');
+      return false;
+    }
+
+    // Password strength validation for new doctors
+    if (!editingDoctor && formData.password?.trim()) {
+      if (formData.password.length < 6) {
+        toast.error('Password must be at least 6 characters long');
+        return false;
+      }
+    }
+
+    // Email format validation
+    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+    if (!emailRegex.test(formData.email.trim())) {
+      toast.error('Please enter a valid email address');
+      return false;
+    }
+
+    // Phone validation (10 digits for India)
+    const phoneRegex = /^[0-9]{10}$/;
+    if (!phoneRegex.test(formData.phone.replace(/[\s-]/g, ''))) {
+      toast.error('Phone number must be 10 digits');
+      return false;
+    }
+
+    // Medical fields validation
+    if (!formData.specialization?.trim()) {
+      toast.error('Specialization is required');
+      return false;
+    }
+
+    if (!formData.qualification?.trim()) {
+      toast.error('Qualification is required');
+      return false;
+    }
+
+    if (!formData.experience || formData.experience < 0 || formData.experience > 70) {
+      toast.error('Experience must be between 0 and 70 years');
+      return false;
+    }
+
+    if (!formData.licenseNumber?.trim()) {
+      toast.error('License Number is required');
+      return false;
+    }
+
+    if (!formData.department?.trim()) {
+      toast.error('Department is required');
+      return false;
+    }
+
+    if (!formData.consultationFee || formData.consultationFee < 0 || formData.consultationFee > 10000) {
+      toast.error('Consultation Fee must be between 0 and 10000');
+      return false;
+    }
+
+    return true;
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    // Validate required fields
-    if (!formData.email || !formData.firstName || !formData.lastName || !formData.phone) {
-      toast.error('Please fill in all required fields (Email, First Name, Last Name, Phone)');
-      return;
-    }
-
-    // Validate password for new doctors
-    if (!editingDoctor && !formData.password) {
-      toast.error('Password is required for new doctors');
-      return;
-    }
-
-    // Validate email format
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(formData.email)) {
-      toast.error('Please enter a valid email address');
+    if (!validateForm()) {
       return;
     }
 
@@ -223,11 +227,6 @@ const DoctorManagement = () => {
     return <div className="loading">Loading doctors...</div>;
   }
 
-  const handleLogout = () => {
-    logout();
-    navigate('/');
-  };
-
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-screen">
@@ -244,12 +243,6 @@ const DoctorManagement = () => {
           <h1 className="text-2xl md:text-3xl font-bold text-gray-900 mb-2">👨‍⚕️ Doctor Management</h1>
           <p className="text-gray-600">Manage healthcare professionals and their information</p>
         </div>
-        <button
-          onClick={handleLogout}
-          className="px-6 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-semibold transition flex items-center gap-2"
-        >
-          🚪 Logout
-        </button>
       </div>
 
       {/* Add Button */}
@@ -267,18 +260,6 @@ const DoctorManagement = () => {
       {/* Filters Section */}
       <div className="bg-white rounded-lg shadow-md p-4 md:p-6 mb-6 border border-gray-200">
         <div className="flex flex-col md:flex-row gap-4 items-end">
-          <div className="flex-1">
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Live Search (Name/Email/ID)
-            </label>
-            <input
-              type="text"
-              placeholder="Search doctors..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full px-3 py-2 border border-blue-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-            />
-          </div>
           <div className="flex-1">
             <label className="block text-sm font-medium text-gray-700 mb-1">
               Filter by Department
@@ -307,13 +288,9 @@ const DoctorManagement = () => {
           </div>
           <button
             className="bg-gray-500 hover:bg-gray-600 text-white px-4 py-2 rounded-md font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-gray-500 focus:ring-offset-2"
-            onClick={() => {
-              setFilters({ department: '', specialization: '' });
-              setSearchTerm('');
-              setSortConfig({ key: null, direction: 'ascending' });
-            }}
+            onClick={() => setFilters({ department: '', specialization: '' })}
           >
-            Clear All
+            Clear Filters
           </button>
         </div>
       </div>
@@ -324,32 +301,32 @@ const DoctorManagement = () => {
           <table className="w-full table-auto">
             <thead className="bg-gray-50 border-b border-gray-200">
               <tr>
-                <th onClick={() => handleSort('licenseNumber')} className="cursor-pointer hover:bg-gray-100 px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Doctor ID {sortConfig.key === 'licenseNumber' ? (sortConfig.direction === 'ascending' ? '↑' : '↓') : ''}
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Doctor ID
                 </th>
-                <th onClick={() => handleSort('name')} className="cursor-pointer hover:bg-gray-100 px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Name {sortConfig.key === 'name' ? (sortConfig.direction === 'ascending' ? '↑' : '↓') : ''}
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Name
                 </th>
-                <th onClick={() => handleSort('email')} className="cursor-pointer hover:bg-gray-100 px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Email {sortConfig.key === 'email' ? (sortConfig.direction === 'ascending' ? '↑' : '↓') : ''}
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Email
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   Phone
                 </th>
-                <th onClick={() => handleSort('specialization')} className="cursor-pointer hover:bg-gray-100 px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Specialization {sortConfig.key === 'specialization' ? (sortConfig.direction === 'ascending' ? '↑' : '↓') : ''}
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Specialization
                 </th>
-                <th onClick={() => handleSort('department')} className="cursor-pointer hover:bg-gray-100 px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Department {sortConfig.key === 'department' ? (sortConfig.direction === 'ascending' ? '↑' : '↓') : ''}
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Department
                 </th>
-                <th onClick={() => handleSort('experience')} className="cursor-pointer hover:bg-gray-100 px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Experience {sortConfig.key === 'experience' ? (sortConfig.direction === 'ascending' ? '↑' : '↓') : ''}
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Experience
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   Fee
                 </th>
-                <th onClick={() => handleSort('isActive')} className="cursor-pointer hover:bg-gray-100 px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Status {sortConfig.key === 'isActive' ? (sortConfig.direction === 'ascending' ? '↑' : '↓') : ''}
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                  Status
                 </th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
                   Actions
@@ -357,8 +334,8 @@ const DoctorManagement = () => {
               </tr>
             </thead>
             <tbody className="bg-white divide-y divide-gray-200">
-              {processedDoctors.length > 0 ? (
-                processedDoctors.map((doctor) => (
+              {doctors.length > 0 ? (
+                doctors.map((doctor) => (
                   <tr key={doctor._id} className="hover:bg-gray-50 transition-colors">
                     <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
                       {doctor.licenseNumber}
@@ -385,10 +362,11 @@ const DoctorManagement = () => {
                       ${doctor.consultationFee}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
-                      <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${doctor.userId?.isActive
+                      <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${
+                        doctor.userId?.isActive
                           ? 'bg-green-100 text-green-800 border border-green-200'
                           : 'bg-red-100 text-red-800 border border-red-200'
-                        }`}>
+                      }`}>
                         {doctor.userId?.isActive ? 'Active' : 'Inactive'}
                       </span>
                     </td>

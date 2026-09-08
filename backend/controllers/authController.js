@@ -3,6 +3,39 @@ const Doctor = require('../models/Doctor');
 const Patient = require('../models/Patient');
 const generateToken = require('../utils/generateToken');
 
+const getFrontendOAuthCallbackUrl = (req) => {
+  const fromSession = req.session?.oauthRedirect;
+  const fromEnv = process.env.FRONTEND_URL ? `${process.env.FRONTEND_URL.replace(/\/$/, '')}/oauth/callback` : null;
+  const fallback = 'http://localhost:3000/oauth/callback';
+
+  const candidate = fromSession || fromEnv || fallback;
+  if (candidate.includes('/oauth/callback')) return candidate;
+  return `${String(candidate).replace(/\/$/, '')}/oauth/callback`;
+};
+
+const redirectOAuthSuccess = (req, res, user) => {
+  const token = generateToken(user._id, user.role);
+  const redirectTo = `${getFrontendOAuthCallbackUrl(req)}#token=${encodeURIComponent(token)}`;
+
+  if (req.session) {
+    delete req.session.oauthRedirect;
+  }
+
+  res.set('Cache-Control', 'no-store');
+  return res.redirect(redirectTo);
+};
+
+const redirectOAuthError = (req, res, message) => {
+  const redirectTo = `${getFrontendOAuthCallbackUrl(req)}#error=${encodeURIComponent(message || 'oauth_failed')}`;
+
+  if (req.session) {
+    delete req.session.oauthRedirect;
+  }
+
+  res.set('Cache-Control', 'no-store');
+  return res.redirect(redirectTo);
+};
+
 // @desc    Register a new user
 // @route   POST /api/auth/register
 // @access  Public
@@ -192,5 +225,7 @@ module.exports = {
   register,
   login,
   getMe,
-  updateProfile
+  updateProfile,
+  redirectOAuthSuccess,
+  redirectOAuthError
 };

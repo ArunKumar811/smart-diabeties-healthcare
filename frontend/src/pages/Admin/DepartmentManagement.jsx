@@ -1,11 +1,9 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect } from 'react';
 import api from '../../services/api';
 import { toast } from 'react-toastify';
-import { AuthContext } from '../../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 
 const DepartmentManagement = () => {
-  const { logout } = useContext(AuthContext);
   const navigate = useNavigate();
   
   const [departments, setDepartments] = useState([]);
@@ -108,11 +106,6 @@ const DepartmentManagement = () => {
     }
   };
 
-  const handleLogout = () => {
-    logout();
-    navigate('/');
-  };
-
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -121,12 +114,6 @@ const DepartmentManagement = () => {
           <h1 className="text-3xl font-bold text-gray-900 mb-2">🏥 Department Management</h1>
           <p className="text-gray-600">Manage hospital departments and specializations</p>
         </div>
-        <button
-          onClick={handleLogout}
-          className="px-6 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-semibold transition flex items-center gap-2"
-        >
-          🚪 Logout
-        </button>
       </div>
 
       {/* Stats Cards */}

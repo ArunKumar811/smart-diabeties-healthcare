@@ -7,14 +7,18 @@ const PatientMedicalRecord = () => {
   const { patientId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const [patients, setPatients] = useState([]); // legacy, kept for fallback
   const [weeklySchedule, setWeeklySchedule] = useState(null);
   const [selectedDate, setSelectedDate] = useState('');
   const [patient, setPatient] = useState(null);
   const [medicalRecords, setMedicalRecords] = useState([]);
   const [prescriptions, setPrescriptions] = useState([]);
+  const [labReports, setLabReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showAddRecord, setShowAddRecord] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [selectedRecord, setSelectedRecord] = useState(null);
+  const activeAppointmentId = new URLSearchParams(location.search).get('appointmentId');
 
   const [formData, setFormData] = useState({
     chiefComplaint: '',
@@ -34,12 +38,22 @@ const PatientMedicalRecord = () => {
     notes: ''
   });
 
+  const renderDiagnosisStatus = (diagnosis, status) => {
+    const diag = (diagnosis || '').toLowerCase().trim();
+    const stat = (status || '').toLowerCase().trim();
+    if (diag.includes('completed') || diag.includes('reviewed') || stat === 'completed') {
+      return { label: 'Completed', color: 'emerald' };
+    }
+    return { label: 'Pending Review', color: 'amber' };
+  }
+
   const fetchPatientData = useCallback(async () => {
     try {
       const response = await api.get(`/doctor/patients/${patientId}/records`);
       setPatient(response.data.patient);
       setMedicalRecords(response.data.medicalRecords);
       setPrescriptions(response.data.prescriptions);
+      setLabReports(response.data.labReports || []);
     } catch (error) {
       toast.error('Failed to fetch patient data');
     } finally {
@@ -50,15 +64,29 @@ const PatientMedicalRecord = () => {
   // new: fetch weekly schedule so doctor can scroll date-wise patients
   const fetchWeeklySchedule = useCallback(async () => {
     try {
-      const response = await api.get('/doctor/weekly-schedule');
-      setWeeklySchedule(response.data.weeklySchedule);
+      const [scheduleResponse, patientsResponse] = await Promise.all([
+        api.get('/doctor/weekly-schedule'),
+        api.get('/doctor/patients')
+      ]);
+
+      setWeeklySchedule(scheduleResponse.data.weeklySchedule);
+      const allPatients = Array.isArray(patientsResponse.data) ? patientsResponse.data : [];
+      const patientsWithHistory = allPatients.filter((pat) => {
+        const hasVisits = Array.isArray(pat.visits) && pat.visits.length > 0;
+        const hasHealthData = Array.isArray(pat.healthData) && pat.healthData.length > 0;
+        const hasMedicalHistory = Array.isArray(pat.medicalHistory) && pat.medicalHistory.length > 0;
+        const hasLabReports = Array.isArray(pat.labReports) && pat.labReports.length > 0;
+        return hasVisits || hasHealthData || hasMedicalHistory || hasLabReports;
+      });
+      setPatients(patientsWithHistory);
+
       // default select today if available, otherwise first day
       const todayStr = new Date().toISOString().split('T')[0];
-      const match = Object.values(response.data.weeklySchedule || {}).find(d => d.date === todayStr);
+      const match = Object.values(scheduleResponse.data.weeklySchedule || {}).find(d => d.date === todayStr);
       if (match) {
         setSelectedDate(todayStr);
       } else {
-        const first = Object.values(response.data.weeklySchedule || {})[0];
+        const first = Object.values(scheduleResponse.data.weeklySchedule || {})[0];
         if (first) setSelectedDate(first.date);
       }
     } catch (error) {
@@ -105,8 +133,8 @@ const PatientMedicalRecord = () => {
   const addMedicalRecord = async (e) => {
     e.preventDefault();
 
-    if (!formData.chiefComplaint.trim() || !formData.diagnosis.trim() || !formData.symptoms.trim()) {
-      toast.error('Please enter chief complaint, diagnosis and symptoms');
+    if (!formData.diagnosis.trim() || !formData.symptoms.trim()) {
+      toast.error('Please enter diagnosis and symptoms');
       return;
     }
 
@@ -114,7 +142,8 @@ const PatientMedicalRecord = () => {
     try {
       await api.post('/doctor/medical-records', {
         patientId,
-        chiefComplaint: formData.chiefComplaint?.trim() || '',
+        appointmentId: activeAppointmentId || undefined,
+        chiefComplaint: formData.chiefComplaint || formData.symptoms,
         symptoms: formData.symptoms.split(',').map(s => s.trim()),
         diagnosis: formData.diagnosis,
         vitalSigns: {
@@ -158,6 +187,41 @@ const PatientMedicalRecord = () => {
     }
   };
 
+  const handleRecordSelect = (record) => {
+    setSelectedRecord(record);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const normalizeSymptoms = (record) => {
+    const rawSymptoms = Array.isArray(record?.symptoms)
+      ? record.symptoms
+      : (typeof record?.symptoms === 'string' ? record.symptoms.split(',') : []);
+
+    let symptomsList = rawSymptoms
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+
+    // Include chief complaint if it's not already in the list
+    if (record?.chiefComplaint && !symptomsList.some(s => s.toLowerCase() === record.chiefComplaint.toLowerCase())) {
+      symptomsList.unshift(record.chiefComplaint);
+    }
+
+    if (symptomsList.length > 0) return symptomsList;
+
+    if (record?.sourceType === 'patient_health_data' && record?.glucoseMonitoring) {
+      const gm = record.glucoseMonitoring;
+      const derived = [];
+      if (gm.fastingPlasmaGlucose !== undefined && gm.fastingPlasmaGlucose !== null) derived.push(`FBS ${gm.fastingPlasmaGlucose} mg/dL`);
+      if (gm.postprandialGlucose !== undefined && gm.postprandialGlucose !== null) derived.push(`PPBS ${gm.postprandialGlucose} mg/dL`);
+      if (gm.randomBloodGlucose !== undefined && gm.randomBloodGlucose !== null) derived.push(`RBS ${gm.randomBloodGlucose} mg/dL`);
+      if (gm.hba1c !== undefined && gm.hba1c !== null) derived.push(`HbA1c ${gm.hba1c}%`);
+      if (gm.remarks) derived.push(`Remarks: ${gm.remarks}`);
+      return derived;
+    }
+
+    return [];
+  };
+
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-screen">
@@ -169,6 +233,24 @@ const PatientMedicalRecord = () => {
   const selectedDayInfo = weeklySchedule
     ? Object.values(weeklySchedule).find((entry) => entry.date === selectedDate)
     : null;
+  const sortedDayAppointments = selectedDayInfo?.appointments
+    ? [...selectedDayInfo.appointments].sort((a, b) => {
+      const dateA = new Date(a.appointmentDate).getTime();
+      const dateB = new Date(b.appointmentDate).getTime();
+      if (dateA !== dateB) return dateA - dateB;
+
+      const parseTime = (timeStr) => {
+        if (!timeStr) return 0;
+        const [time, modifier] = timeStr.trim().split(' ');
+        if (!time) return 0;
+        let [hours, minutes] = time.split(':').map(Number);
+        if (modifier === 'PM' && hours !== 12) hours += 12;
+        if (modifier === 'AM' && hours === 12) hours = 0;
+        return hours * 60 + (minutes || 0);
+      };
+      return parseTime(a.timeSlot?.startTime) - parseTime(b.timeSlot?.startTime);
+    })
+    : [];
 
   // Show schedule / date-wise patient list when not viewing an individual record
   if (!patientId) {
@@ -183,68 +265,153 @@ const PatientMedicalRecord = () => {
           </p>
         </div>
 
-        {/* date selector bar */}
+        {/* vertical date sections */}
         {weeklySchedule && (
-          <div className="flex space-x-2 overflow-x-auto py-2">
-            {Object.entries(weeklySchedule).map(([day, info]) => (
-              <button
-                key={info.date}
-                onClick={() => setSelectedDate(info.date)}
-                className={`px-4 py-2 rounded-md whitespace-nowrap flex-shrink-0 text-sm font-medium transition-colors ${selectedDate === info.date
-                    ? 'bg-indigo-600 text-white'
-                    : 'bg-gray-200 text-gray-700 hover:bg-gray-300'
-                  }`}
-              >
-                {info.displayDate} ({info.totalAppointments}/{info.totalAppointments + info.availableSlots})
-              </button>
-            ))}
+          <div className="space-y-12">
+            {Object.entries(weeklySchedule).map(([day, info]) => {
+              const dayAppointments = info.appointments || [];
+              const sortedApts = [...dayAppointments].sort((a, b) => {
+                const parseTime = (timeStr) => {
+                  if (!timeStr) return 0;
+                  const [time, modifier] = timeStr.trim().split(' ');
+                  if (!time) return 0;
+                  let [hours, minutes] = time.split(':').map(Number);
+                  if (modifier === 'PM' && hours !== 12) hours += 12;
+                  if (modifier === 'AM' && hours === 12) hours = 0;
+                  return hours * 60 + (minutes || 0);
+                };
+                return parseTime(a.timeSlot?.startTime) - parseTime(b.timeSlot?.startTime);
+              });
+
+              const seenPatientIds = new Set();
+              const uniqueApts = sortedApts.filter((apt) => {
+                const pid = apt?.patientId?._id;
+                if (!pid) return false;
+                const key = String(pid);
+                if (seenPatientIds.has(key)) return false;
+                seenPatientIds.add(key);
+                return true;
+              });
+
+              if (uniqueApts.length === 0) return null;
+
+              return (
+                <div key={info.date} className="space-y-6">
+                  <div className="flex items-center gap-4 bg-indigo-50/50 p-4 rounded-[2rem] border border-indigo-100 overflow-hidden sticky top-6 z-20 backdrop-blur-sm shadow-sm transition-all hover:bg-indigo-100/50">
+                    <div className="bg-indigo-600 text-white w-12 h-12 rounded-2xl flex flex-col items-center justify-center font-black leading-tight shadow-md">
+                      <span className="text-[10px] uppercase font-bold">{info.displayDate.split(',')[0]}</span>
+                      <span className="text-lg font-black">{info.date.split('-')[2]}</span>
+                    </div>
+                    <div>
+                      <h3 className="text-xl font-black text-slate-900 tracking-tight">
+                        {info.displayDate}
+                      </h3>
+                      <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">
+                        {uniqueApts.length} patient{uniqueApts.length !== 1 ? 's' : ''} • {info.availableSlots} slots left
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 ml-6 lg:ml-12 border-l-4 border-slate-100 pl-6 lg:pl-10">
+                    {uniqueApts.map((apt) => {
+                      const pat = apt.patientId;
+                      if (!pat) return null;
+                      return (
+                        <div
+                          key={apt._id}
+                          onClick={() => navigate(`/doctor/patients-medical-records/${pat._id}`)}
+                          className="bg-white shadow-sm border border-slate-200 rounded-2xl p-6 hover:shadow-xl hover:border-indigo-200 cursor-pointer transition-all duration-300 relative group overflow-hidden"
+                        >
+                          <div className="absolute top-0 right-0 w-24 h-24 bg-indigo-50 rounded-bl-[4rem] -mr-8 -mt-8 transition-transform group-hover:scale-110"></div>
+
+                          <div className="relative z-10">
+                            <div className="flex items-start justify-between mb-4">
+                              <div className="w-14 h-14 rounded-2xl bg-indigo-100 flex items-center justify-center text-indigo-700 font-black text-2xl shadow-inner">
+                                {pat.userId?.firstName?.charAt(0) || 'P'}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1">
+                              <h3 className="text-xl font-bold text-slate-900 line-clamp-1">
+                                {pat.userId?.firstName} {pat.userId?.lastName}
+                              </h3>
+                              <p className="text-sm font-medium text-slate-500">{pat.userId?.phone || 'No Phone'}</p>
+                            </div>
+
+                            <div className="mt-6 flex flex-wrap gap-2">
+                              {pat.bloodGroup && (
+                                <span className="px-2 py-1 bg-rose-50 text-rose-600 text-[10px] font-bold rounded-lg border border-rose-100">
+                                  Type {pat.bloodGroup}
+                                </span>
+                              )}
+                              <span className="px-2 py-1 bg-slate-50 text-slate-600 text-[10px] font-bold rounded-lg border border-slate-100">
+                                Age: {pat.userId?.dateOfBirth ? new Date().getFullYear() - new Date(pat.userId.dateOfBirth).getFullYear() : 'N/A'}
+                              </span>
+                            </div>
+
+                            <button className="mt-6 w-full bg-slate-900 hover:bg-indigo-600 text-white py-3 rounded-xl text-xs font-black uppercase tracking-widest transition-colors shadow-sm">
+                              Open Full Records
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
 
-        {/* patient cards for selected date */}
-        {weeklySchedule && (!selectedDate || (selectedDayInfo && selectedDayInfo.appointments.length > 0)) ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 max-h-[60vh] overflow-y-auto">
-            {selectedDate &&
-              selectedDayInfo?.appointments?.map((apt) => {
-                const pat = apt.patientId;
-                return (
-                  <div
-                    key={apt._id}
-                    onClick={() => navigate(`/doctor/patients-medical-records/${pat._id}`)}
-                    className="bg-white shadow rounded-lg p-6 hover:shadow-lg cursor-pointer transition"
-                  >
-                    <div className="flex items-start justify-between">
-                      <div className="flex-1">
-                        <h3 className="text-lg font-semibold text-gray-900">
-                          {pat.userId?.firstName} {pat.userId?.lastName}
-                        </h3>
-                        <p className="text-sm text-gray-600 mt-1">{pat.userId?.phone}</p>
-                        {pat.userId?.dateOfBirth && (
-                          <p className="text-sm text-gray-500 mt-1">
-                            Age: {new Date().getFullYear() - new Date(pat.userId.dateOfBirth).getFullYear()} years
-                          </p>
-                        )}
-                        {pat.bloodGroup && (
-                          <p className="text-sm text-gray-500">Blood Group: {pat.bloodGroup}</p>
-                        )}
-                        {apt.appointmentDate && (
-                          <p className="text-sm text-gray-500 mt-1">
-                            Time: {new Date(apt.appointmentDate).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                          </p>
-                        )}
-                      </div>
-                      <div className="text-3xl">👤</div>
+        {/* fallback: show patients who already have historical records/lab reports */}
+        {patients.length > 0 && (
+          <div className="mt-8">
+            <div className="mb-4">
+              <h2 className="text-xl font-semibold text-gray-900">Patients With Existing Records</h2>
+              <p className="text-sm text-gray-600 mt-1">
+                No appointment needed. Open any patient to review past records and lab reports.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {(() => {
+                const scheduledIds = new Set();
+                if (weeklySchedule) {
+                  Object.values(weeklySchedule).forEach((info) => {
+                    (info?.appointments || []).forEach((apt) => {
+                      const pid = apt?.patientId?._id;
+                      if (pid) scheduledIds.add(String(pid));
+                    });
+                  });
+                }
+                return patients.filter((p) => !scheduledIds.has(String(p?._id)));
+              })().map((pat) => (
+                <div
+                  key={pat._id}
+                  onClick={() => navigate(`/doctor/patients-medical-records/${pat._id}`)}
+                  className="bg-white shadow rounded-lg p-6 hover:shadow-lg cursor-pointer transition border border-blue-100"
+                >
+                  <div className="flex items-start justify-between">
+                    <div className="flex-1">
+                      <h3 className="text-lg font-semibold text-gray-900">
+                        {pat.userId?.firstName} {pat.userId?.lastName}
+                      </h3>
+                      <p className="text-sm text-gray-600 mt-1">{pat.userId?.phone || 'No phone'}</p>
+                      {pat.bloodGroup && (
+                        <p className="text-sm text-gray-500 mt-1">Blood Group: {pat.bloodGroup}</p>
+                      )}
+                      <p className="text-xs text-blue-700 font-medium mt-2">
+                        Visits: {Array.isArray(pat.visits) ? pat.visits.length : 0} | Lab reports: {Array.isArray(pat.labReports) ? pat.labReports.length : 0}
+                      </p>
                     </div>
-                    <button className="mt-4 w-full bg-indigo-600 hover:bg-indigo-700 text-white py-2 rounded-lg text-sm font-medium">
-                      View Records
-                    </button>
+                    <div className="text-3xl">📁</div>
                   </div>
-                );
-              })}
-          </div>
-        ) : (
-          <div className="text-center py-12 bg-gray-50 rounded-lg">
-            <p className="text-gray-500">No patients pending for this date</p>
+                  <button className="mt-4 w-full bg-indigo-600 hover:bg-indigo-700 text-white py-2 rounded-lg text-sm font-medium">
+                    Review Records
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -322,7 +489,6 @@ const PatientMedicalRecord = () => {
                 <input
                   type="text"
                   name="chiefComplaint"
-                  required
                   className="block w-full border border-gray-300 rounded-md shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500 sm:text-sm"
                   placeholder="e.g., Chest pain, Persistent cough..."
                   value={formData.chiefComplaint}
@@ -534,275 +700,241 @@ const PatientMedicalRecord = () => {
             Medical History
           </h3>
 
+          {selectedRecord && (
+            <div className="mb-6 rounded-lg border border-indigo-200 bg-indigo-50 p-4">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="text-sm font-semibold text-indigo-700">Selected Record</p>
+                  <p className="text-sm text-gray-700 mt-1">{selectedRecord.chiefComplaint || 'Untitled record'} • {new Date(selectedRecord.createdAt).toLocaleString()}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRecord(null)}
+                  className="text-xs font-semibold uppercase tracking-widest text-indigo-700 hover:text-indigo-900"
+                >
+                  Clear selection
+                </button>
+              </div>
+            </div>
+          )}
+
           {medicalRecords.length > 0 ? (
-            <div className="space-y-4">
-              {medicalRecords.map((record) => (
-                <div key={record._id} className="border-l-4 border-blue-500 rounded-lg p-4 bg-blue-50 hover:bg-blue-100 transition">
-                  <div className="flex justify-between items-start mb-3">
-                    <div>
-                      <h4 className="text-sm font-semibold text-gray-900">
-                        {record.sourceType === 'patient_health_data' ? 'Patient Submitted Health Entry' : 'Medical Visit Record'}
-                      </h4>
-                      <p className="text-xs text-gray-600 mt-1">
-                        {new Date(record.createdAt).toLocaleDateString('en-US', {
-                          weekday: 'long',
-                          year: 'numeric',
-                          month: 'long',
-                          day: 'numeric'
-                        })} at {new Date(record.createdAt).toLocaleTimeString()}
-                      </p>
-                      {record.doctorId && (
-                        <p className="text-xs text-gray-500 mt-1">
-                          Doctor: Dr. {record.doctorId?.userId?.firstName} {record.doctorId?.userId?.lastName}
-                        </p>
-                      )}
-                    </div>
-                  </div>
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+              {medicalRecords.map((record) => {
+                const symptoms = normalizeSymptoms(record);
+                const gm = record.glucoseMonitoring || {};
+                const hasGlucoseData = [
+                  gm.fastingPlasmaGlucose,
+                  gm.postprandialGlucose,
+                  gm.randomBloodGlucose,
+                  gm.hba1c,
+                  gm.serumInsulin,
+                  gm.ogttResult,
+                  gm.age,
+                  gm.gender
+                ].some((v) => v !== undefined && v !== null && v !== '');
 
-                  {record.chiefComplaint && (
-                    <div className="mb-3 pb-3 border-b">
-                      <p className="text-xs font-medium text-gray-600 mb-1">Chief Complaint:</p>
-                      <p className="text-sm text-gray-700 bg-white rounded p-2">{record.chiefComplaint}</p>
+                return (
+                  <div
+                    key={record._id}
+                    onClick={() => handleRecordSelect(record)}
+                    className={`border-l-4 rounded-xl p-6 transition-all duration-300 hover:scale-[1.01] hover:shadow-md cursor-pointer ${selectedRecord?._id === record._id ? 'border-indigo-600 bg-indigo-50/50 ring-1 ring-indigo-200' : 'border-slate-300 bg-slate-50'}`}
+                  >
+                    <div className="flex justify-between items-start mb-4">
+                      <div className="flex items-center gap-3">
+                        <div className={`p-2 rounded-lg ${renderDiagnosisStatus(record.diagnosis, record.status).color === 'emerald' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'}`}>
+                          <div className={`font-black text-[10px] uppercase ${renderDiagnosisStatus(record.diagnosis, record.status).color === 'amber' ? 'animate-pulse' : ''}`}>
+                            {renderDiagnosisStatus(record.diagnosis, record.status).label}
+                          </div>
+                        </div>
+                        <div>
+                          <h4 className="text-base font-bold text-slate-900">
+                            📋 Medical Visit Record
+                          </h4>
+                          <p className="text-xs text-gray-600 mt-1">
+                            {new Date(record.visitDate || record.createdAt).toLocaleDateString('en-US', {
+                              weekday: 'long',
+                              year: 'numeric',
+                              month: 'long',
+                              day: 'numeric'
+                            })}
+                          </p>
+                          {record.doctorId && (
+                            <p className="text-xs text-indigo-600 font-bold mt-1">
+                              Dr. {record.doctorId?.userId?.firstName} {record.doctorId?.userId?.lastName}
+                            </p>
+                          )}
+                        </div>
+                      </div>
                     </div>
-                  )}
 
-                  {/* Symptoms */}
-                  {record.symptoms && (
-                    <div className="mb-3 pb-3 border-b">
-                      <p className="text-xs font-medium text-gray-600 mb-1">Symptoms:</p>
-                      <div className="flex flex-wrap gap-2">
-                        {(Array.isArray(record.symptoms)
-                          ? record.symptoms
-                          : record.symptoms.split(',')).map((symptom, idx) => (
+                    {/* Symptoms */}
+                    {symptoms.length > 0 && (
+                      <div className="mb-3 pb-3 border-b">
+                        <p className="text-xs font-medium text-gray-600 mb-1">Symptoms:</p>
+                        <div className="flex flex-wrap gap-2">
+                          {symptoms.map((symptom, idx) => (
                             <span key={idx} className="bg-yellow-100 text-yellow-800 px-3 py-1 rounded-full text-xs font-medium">
                               {symptom.trim()}
                             </span>
                           ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Vital Signs */}
-                  {record.vitalSigns && Object.keys(record.vitalSigns).some(key => record.vitalSigns[key]) && (
-                    <div className="mb-3 pb-3 border-b">
-                      <p className="text-xs font-medium text-gray-600 mb-2">📊 Vital Signs:</p>
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                        {record.vitalSigns.bloodPressure && (
-                          <div className="bg-white p-2 rounded border border-blue-100">
-                            <p className="text-xs text-gray-600 font-medium">Blood Pressure</p>
-                            <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.bloodPressure}</p>
-                          </div>
-                        )}
-                        {record.vitalSigns.temperature && (
-                          <div className="bg-white p-2 rounded border border-red-100">
-                            <p className="text-xs text-gray-600 font-medium">Temperature</p>
-                            <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.temperature}°C</p>
-                          </div>
-                        )}
-                        {record.vitalSigns.heartRate && (
-                          <div className="bg-white p-2 rounded border border-pink-100">
-                            <p className="text-xs text-gray-600 font-medium">Heart Rate</p>
-                            <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.heartRate} bpm</p>
-                          </div>
-                        )}
-                        {record.vitalSigns.respiratoryRate && (
-                          <div className="bg-white p-2 rounded border border-green-100">
-                            <p className="text-xs text-gray-600 font-medium">Respiratory Rate</p>
-                            <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.respiratoryRate} /min</p>
-                          </div>
-                        )}
-                        {record.vitalSigns.oxygenSaturation && (
-                          <div className="bg-white p-2 rounded border border-cyan-100">
-                            <p className="text-xs text-gray-600 font-medium">SpO2</p>
-                            <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.oxygenSaturation}%</p>
-                          </div>
-                        )}
-                        {record.vitalSigns.glucose && (
-                          <div className="bg-white p-2 rounded border border-purple-100">
-                            <p className="text-xs text-gray-600 font-medium">Glucose</p>
-                            <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.glucose} mg/dL</p>
-                          </div>
-                        )}
-                        {record.vitalSigns.weight && (
-                          <div className="bg-white p-2 rounded border border-orange-100">
-                            <p className="text-xs text-gray-600 font-medium">Weight</p>
-                            <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.weight} kg</p>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Glucose Monitoring (patient health entry fields) */}
-                  {record.glucoseMonitoring && Object.values(record.glucoseMonitoring).some(value => value !== null && value !== undefined && value !== '') && (
-                    <div className="mb-3 pb-3 border-b">
-                      <div className="flex items-center justify-between mb-2">
-                        <p className="text-xs font-medium text-gray-600">Core Glucose Monitoring Values:</p>
-                        {record.glucoseMonitoring.testDate && (
-                          <p className="text-xs text-gray-600">Test Date: {new Date(record.glucoseMonitoring.testDate).toLocaleDateString()}</p>
-                        )}
-                      </div>
-                      <div className="overflow-x-auto">
-                        <table className="min-w-full text-sm bg-white border border-gray-200 rounded">
-                          <thead>
-                            <tr className="bg-gray-50 text-gray-700">
-                              <th className="px-3 py-2 text-left font-semibold">Metric</th>
-                              <th className="px-3 py-2 text-left font-semibold">Result</th>
-                              <th className="px-3 py-2 text-left font-semibold">Normal Range</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-gray-100">
-                            {(record.glucoseMonitoring.fastingPlasmaGlucose || record.glucoseMonitoring.fastingPlasmaGlucose === 0) && (
-                              <tr>
-                                <td className="px-3 py-2">Fasting Sugar (Before Eating)</td>
-                                <td className="px-3 py-2 font-semibold text-gray-900">{record.glucoseMonitoring.fastingPlasmaGlucose} mg/dL</td>
-                                <td className="px-3 py-2 text-gray-600">70-100 mg/dL</td>
-                              </tr>
-                            )}
-                            {(record.glucoseMonitoring.postprandialGlucose || record.glucoseMonitoring.postprandialGlucose === 0) && (
-                              <tr>
-                                <td className="px-3 py-2">Postprandial Sugar (After Eating)</td>
-                                <td className="px-3 py-2 font-semibold text-gray-900">{record.glucoseMonitoring.postprandialGlucose} mg/dL</td>
-                                <td className="px-3 py-2 text-gray-600">&lt;140 mg/dL</td>
-                              </tr>
-                            )}
-                            {(record.glucoseMonitoring.randomBloodGlucose || record.glucoseMonitoring.randomBloodGlucose === 0) && (
-                              <tr>
-                                <td className="px-3 py-2">Random Blood Glucose</td>
-                                <td className="px-3 py-2 font-semibold text-gray-900">{record.glucoseMonitoring.randomBloodGlucose} mg/dL</td>
-                                <td className="px-3 py-2 text-gray-600">&lt;200 mg/dL</td>
-                              </tr>
-                            )}
-                            {(record.glucoseMonitoring.hba1c || record.glucoseMonitoring.hba1c === 0) && (
-                              <tr>
-                                <td className="px-3 py-2">HbA1c</td>
-                                <td className="px-3 py-2 font-semibold text-gray-900">{record.glucoseMonitoring.hba1c}%</td>
-                                <td className="px-3 py-2 text-gray-600">&lt;5.7%</td>
-                              </tr>
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-
-                      {((record.glucoseMonitoring.serumInsulin || record.glucoseMonitoring.serumInsulin === 0) || (record.glucoseMonitoring.ogttResult || record.glucoseMonitoring.ogttResult === 0) || (record.glucoseMonitoring.age || record.glucoseMonitoring.age === 0) || record.glucoseMonitoring.gender) && (
-                        <div className="mt-3 overflow-x-auto">
-                          <p className="text-xs font-medium text-gray-600 mb-2">Optional Glucose Metrics:</p>
-                          <table className="min-w-full text-sm bg-white border border-gray-200 rounded">
-                            <thead>
-                              <tr className="bg-gray-50 text-gray-700">
-                                <th className="px-3 py-2 text-left font-semibold">Metric</th>
-                                <th className="px-3 py-2 text-left font-semibold">Result</th>
-                                <th className="px-3 py-2 text-left font-semibold">Normal Range</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-gray-100">
-                              {(record.glucoseMonitoring.serumInsulin || record.glucoseMonitoring.serumInsulin === 0) && (
-                                <tr>
-                                  <td className="px-3 py-2">Serum Insulin</td>
-                                  <td className="px-3 py-2 font-semibold text-gray-900">{record.glucoseMonitoring.serumInsulin} uIU/mL</td>
-                                  <td className="px-3 py-2 text-gray-600">2-19 uIU/mL</td>
-                                </tr>
-                              )}
-                              {(record.glucoseMonitoring.ogttResult || record.glucoseMonitoring.ogttResult === 0) && (
-                                <tr>
-                                  <td className="px-3 py-2">OGTT Result</td>
-                                  <td className="px-3 py-2 font-semibold text-gray-900">{record.glucoseMonitoring.ogttResult} mg/dL</td>
-                                  <td className="px-3 py-2 text-gray-600">&lt;140 mg/dL</td>
-                                </tr>
-                              )}
-                              {(record.glucoseMonitoring.age || record.glucoseMonitoring.age === 0) && (
-                                <tr>
-                                  <td className="px-3 py-2">Age</td>
-                                  <td className="px-3 py-2 font-semibold text-gray-900">{record.glucoseMonitoring.age} yrs</td>
-                                  <td className="px-3 py-2 text-gray-600">-</td>
-                                </tr>
-                              )}
-                              {record.glucoseMonitoring.gender && (
-                                <tr>
-                                  <td className="px-3 py-2">Gender</td>
-                                  <td className="px-3 py-2 font-semibold text-gray-900">{record.glucoseMonitoring.gender}</td>
-                                  <td className="px-3 py-2 text-gray-600">-</td>
-                                </tr>
-                              )}
-                            </tbody>
-                          </table>
                         </div>
-                      )}
-
-                      {record.glucoseMonitoring.remarks && (
-                        <div className="mt-2 bg-white rounded p-2 border border-gray-100">
-                          <p className="text-xs font-medium text-gray-600 mb-1">Remarks:</p>
-                          <p className="text-sm text-gray-700">{record.glucoseMonitoring.remarks}</p>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Lab Tests */}
-                  {Array.isArray(record.labTests) && record.labTests.length > 0 && (
-                    <div className="mb-3 pb-3 border-b">
-                      <p className="text-xs font-medium text-gray-600 mb-2">Lab Tests:</p>
-                      <div className="space-y-2">
-                        {record.labTests.map((test, idx) => (
-                          <div key={`${record._id}-lab-${idx}`} className="bg-white p-2 rounded border border-blue-100 flex flex-col md:flex-row md:items-center md:justify-between gap-1">
-                            <p className="text-sm font-medium text-gray-900">{test.testName || 'Test'}</p>
-                            <p className="text-sm text-gray-700">
-                              {test.result ?? 'N/A'}
-                              {test.normalRange ? ` (Normal: ${test.normalRange})` : ''}
-                            </p>
-                          </div>
-                        ))}
                       </div>
-                    </div>
-                  )}
+                    )}
 
-                  {/* Diagnosis */}
-                  <div className="mb-3 pb-3 border-b">
-                    <p className="text-xs font-medium text-gray-600 mb-1">Diagnosis:</p>
-                    <p className="text-sm text-gray-700 bg-white rounded p-2">{record.diagnosis}</p>
-                  </div>
+                    {/* Patient-submitted glucose details */}
+                    {hasGlucoseData && (
+                      <div className="mb-3 pb-3 border-b">
+                        <p className="text-xs font-medium text-gray-600 mb-2">Glucose Monitoring Details:</p>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          {gm.fastingPlasmaGlucose !== undefined && gm.fastingPlasmaGlucose !== null && (
+                            <div className="bg-white p-2 rounded border border-blue-100">
+                              <p className="text-xs text-gray-600">FBS</p>
+                              <p className="text-sm font-semibold text-gray-900">{gm.fastingPlasmaGlucose} mg/dL</p>
+                            </div>
+                          )}
+                          {gm.postprandialGlucose !== undefined && gm.postprandialGlucose !== null && (
+                            <div className="bg-white p-2 rounded border border-blue-100">
+                              <p className="text-xs text-gray-600">PPBS</p>
+                              <p className="text-sm font-semibold text-gray-900">{gm.postprandialGlucose} mg/dL</p>
+                            </div>
+                          )}
+                          {gm.randomBloodGlucose !== undefined && gm.randomBloodGlucose !== null && (
+                            <div className="bg-white p-2 rounded border border-blue-100">
+                              <p className="text-xs text-gray-600">RBS</p>
+                              <p className="text-sm font-semibold text-gray-900">{gm.randomBloodGlucose} mg/dL</p>
+                            </div>
+                          )}
+                          {gm.hba1c !== undefined && gm.hba1c !== null && (
+                            <div className="bg-white p-2 rounded border border-blue-100">
+                              <p className="text-xs text-gray-600">HbA1c</p>
+                              <p className="text-sm font-semibold text-gray-900">{gm.hba1c}%</p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
 
-                  {/* Treatment Plan */}
-                  {record.treatmentPlan && (
+                    {/* Vitals Signs Card (nested inside visit record) */}
+                    {record.vitalSigns && Object.values(record.vitalSigns).some(v => v !== null && v !== '') && (
+                      <div className="mb-3 pb-3 border-b">
+                        <p className="text-xs font-medium text-gray-600 mb-2">Vitals Captured:</p>
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+                          {record.vitalSigns.bloodPressure && (
+                            <div className="bg-white p-2 rounded border border-blue-100">
+                              <p className="text-xs text-gray-600 font-medium">Blood Pressure</p>
+                              <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.bloodPressure}</p>
+                            </div>
+                          )}
+                          {record.vitalSigns.temperature && (
+                            <div className="bg-white p-2 rounded border border-red-100">
+                              <p className="text-xs text-gray-600 font-medium">Temperature</p>
+                              <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.temperature}°C</p>
+                            </div>
+                          )}
+                          {record.vitalSigns.heartRate && (
+                            <div className="bg-white p-2 rounded border border-pink-100">
+                              <p className="text-xs text-gray-600 font-medium">Heart Rate</p>
+                              <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.heartRate} bpm</p>
+                            </div>
+                          )}
+                          {record.vitalSigns.respiratoryRate && (
+                            <div className="bg-white p-2 rounded border border-green-100">
+                              <p className="text-xs text-gray-600 font-medium">Respiratory Rate</p>
+                              <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.respiratoryRate} /min</p>
+                            </div>
+                          )}
+                          {record.vitalSigns.oxygenSaturation && (
+                            <div className="bg-white p-2 rounded border border-cyan-100">
+                              <p className="text-xs text-gray-600 font-medium">SpO2</p>
+                              <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.oxygenSaturation}%</p>
+                            </div>
+                          )}
+                          {record.vitalSigns.glucose && (
+                            <div className="bg-white p-2 rounded border border-purple-100">
+                              <p className="text-xs text-gray-600 font-medium">Glucose</p>
+                              <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.glucose} mg/dL</p>
+                            </div>
+                          )}
+                          {record.vitalSigns.weight && (
+                            <div className="bg-white p-2 rounded border border-orange-100">
+                              <p className="text-xs text-gray-600 font-medium">Weight</p>
+                              <p className="text-sm font-semibold text-gray-900">{record.vitalSigns.weight} kg</p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Lab Tests (if any in record) */}
+                    {record.labTests && record.labTests.length > 0 && (
+                      <div className="mb-3 pb-3 border-b">
+                        <p className="text-xs font-medium text-gray-600 mb-2">Internal Lab Tests:</p>
+                        <div className="space-y-2">
+                          {record.labTests.map((test, idx) => (
+                            <div key={idx} className="flex justify-between text-sm bg-indigo-50/30 p-2 rounded">
+                              <span className="font-medium text-slate-700">{test.testName}</span>
+                              <span className="text-indigo-600 font-bold">{test.result} {test.unit}</span>
+                              {test.normalRange && <span className="text-xs text-slate-400">Ref: {test.normalRange}</span>}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="mb-3 pb-3 border-b">
-                      <p className="text-xs font-medium text-gray-600 mb-1">Treatment Plan:</p>
-                      <p className="text-sm text-gray-700 bg-white rounded p-2">{record.treatmentPlan}</p>
-                    </div>
-                  )}
-
-                  {/* Follow-up Date */}
-                  {record.followUpDate && (
-                    <div className="mb-3 pb-3 bg-green-100 border border-green-300 p-2 rounded">
-                      <p className="text-xs font-medium text-green-900">
-                        📅 Follow-up Appointment: {new Date(record.followUpDate).toLocaleDateString()}
+                      <p className="text-xs font-medium text-gray-600 mb-1">Diagnosis:</p>
+                      <p className="text-sm text-gray-700 bg-white rounded p-2">
+                        {record.status?.toLowerCase() === 'completed'
+                          ? 'Completed'
+                          : (record.diagnosis || 'Pending Review')
+                        }
                       </p>
                     </div>
-                  )}
 
-                  {/* Image URL */}
-                  {record.imageUrl && (
-                    <div className="mb-3 pb-3 border-b">
-                      <p className="text-xs font-medium text-gray-600 mb-1">Image URL:</p>
-                      <a
-                        href={record.imageUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-sm text-indigo-600 break-all hover:text-indigo-700"
-                      >
-                        {record.imageUrl}
-                      </a>
-                    </div>
-                  )}
+                    {/* Treatment Plan */}
+                    {record.treatmentPlan && (
+                      <div className="mb-3 pb-3 border-b">
+                        <p className="text-xs font-medium text-gray-600 mb-1">Treatment Plan:</p>
+                        <p className="text-sm text-gray-700 bg-white rounded p-2">{record.treatmentPlan}</p>
+                      </div>
+                    )}
 
-                  {/* Notes */}
-                  {record.notes && (
-                    <div>
-                      <p className="text-xs font-medium text-gray-600 mb-1">Additional Notes:</p>
-                      <p className="text-sm text-gray-600 bg-white rounded p-2 italic">{record.notes}</p>
-                    </div>
-                  )}
-                </div>
-              ))}
+                    {/* Follow-up Date */}
+                    {record.followUpDate && (
+                      <div className="mb-3 pb-3 bg-green-100 border border-green-300 p-2 rounded">
+                        <p className="text-xs font-medium text-green-900">
+                          📅 Follow-up Appointment: {new Date(record.followUpDate).toLocaleDateString()}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Notes */}
+                    {record.notes && (
+                      <div>
+                        <p className="text-xs font-medium text-gray-600 mb-1">Additional Notes:</p>
+                        <p className="text-sm text-gray-600 bg-white rounded p-2 italic">{record.notes}</p>
+                      </div>
+                    )}
+
+                    {/* Patient-uploaded file */}
+                    {record.imageUrl && (
+                      <div className="mt-3">
+                        <p className="text-xs font-medium text-gray-600 mb-1">Uploaded Report:</p>
+                        <a
+                          href={record.imageUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center px-3 py-1.5 rounded-md bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700"
+                        >
+                          Open Uploaded File
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           ) : (
             <div className="text-center py-12 bg-gray-50 rounded-lg">
@@ -844,7 +976,7 @@ const PatientMedicalRecord = () => {
                     </div>
                   </div>
                   <div className="space-y-2 mt-3">
-                    {(prescription.medicines || []).map((medicine, index) => (
+                    {prescription.medicines?.map((medicine, index) => (
                       <div key={index} className="bg-white rounded p-3 border border-green-100">
                         <div className="flex justify-between items-start">
                           <div className="flex-1">
@@ -869,9 +1001,99 @@ const PatientMedicalRecord = () => {
           )}
         </div>
       </div>
-    </div>
+
+      {/* Lab Reports */}
+      <div className="bg-white shadow rounded-lg">
+        <div className="px-4 py-5 sm:p-6">
+          <h3 className="text-lg leading-6 font-medium text-gray-900 mb-1">
+            Patient Lab Reports
+          </h3>
+          <p className="text-sm text-gray-600 mb-4">
+            {labReports.length} report(s) available for review
+          </p>
+
+          {labReports.length > 0 ? (
+            <div className="space-y-4">
+              {labReports.map((report, index) => (
+                <div key={report._id || report.reportId || index} className="rounded-lg border border-blue-100 bg-blue-50 p-4">
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                        {report.testType || 'Sugar (Diabetes)'}
+                      </p>
+                      <p className="text-lg font-semibold text-gray-900">
+                        {report.labName || 'Patient Submitted'}
+                      </p>
+                      <p className="text-sm text-gray-700">
+                        {new Date(report.reportDate || report.sampleCollectedDate || Date.now()).toLocaleDateString('en-GB')}
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center justify-center rounded-full bg-blue-100 text-blue-800 text-xs font-bold px-3 py-1">
+                      #{index + 1}
+                    </span>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {report.tests?.fbs?.result !== undefined && (
+                      <div className="bg-white border border-slate-200 rounded-lg p-3">
+                        <p className="text-xs text-slate-600 font-semibold">FBS</p>
+                        <p className="text-2xl font-bold text-slate-900">{report.tests.fbs.result} <span className="text-sm font-semibold">{report.tests.fbs.unit || 'mg/dL'}</span></p>
+                      </div>
+                    )}
+                    {report.tests?.ppbs?.result !== undefined && (
+                      <div className="bg-white border border-slate-200 rounded-lg p-3">
+                        <p className="text-xs text-slate-600 font-semibold">PPBS</p>
+                        <p className="text-2xl font-bold text-slate-900">{report.tests.ppbs.result} <span className="text-sm font-semibold">{report.tests.ppbs.unit || 'mg/dL'}</span></p>
+                      </div>
+                    )}
+                    {report.tests?.rbs?.result !== undefined && (
+                      <div className="bg-white border border-slate-200 rounded-lg p-3">
+                        <p className="text-xs text-slate-600 font-semibold">RBS</p>
+                        <p className="text-2xl font-bold text-slate-900">{report.tests.rbs.result} <span className="text-sm font-semibold">{report.tests.rbs.unit || 'mg/dL'}</span></p>
+                      </div>
+                    )}
+                    {report.tests?.hba1c?.result !== undefined && (
+                      <div className="bg-white border border-slate-200 rounded-lg p-3">
+                        <p className="text-xs text-slate-600 font-semibold">HbA1c</p>
+                        <p className="text-2xl font-bold text-slate-900">{report.tests.hba1c.result} <span className="text-sm font-semibold">{report.tests.hba1c.unit || '%'}</span></p>
+                      </div>
+                    )}
+                  </div>
+
+                  {report.notes && (
+                    <p className="mt-3 text-sm text-gray-700 border-t border-blue-100 pt-3">{report.notes}</p>
+                  )}
+
+                  {Array.isArray(report.documents) && report.documents.length > 0 && (
+                    <div className="mt-3 border-t border-blue-100 pt-3">
+                      <p className="text-xs font-medium text-gray-600 mb-2">Attached Documents:</p>
+                      <div className="flex flex-wrap gap-2">
+                        {report.documents.map((doc, docIdx) => (
+                          <a
+                            key={`${report.reportId || index}-doc-${docIdx}`}
+                            href={doc.fileUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center px-3 py-1.5 rounded-md bg-white border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            {doc.fileName || `Document ${docIdx + 1}`}
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="text-center py-8 bg-gray-50 rounded-lg">
+              <p className="text-gray-500 text-sm">No lab reports available</p>
+            </div>
+          )}
+        </div>
+      </div >
+    </div >
   );
 };
 
 export default PatientMedicalRecord;
-
